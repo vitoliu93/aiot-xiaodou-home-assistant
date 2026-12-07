@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdint.h>
 #include "aec.h"
 #include "esp_err.h"
 
@@ -14,6 +15,9 @@ typedef enum {
 typedef void (*wake_cb_t)(wake_event_t event);
 
 esp_err_t wake_init(wake_cb_t cb);
+
+/* Wake word triggers since boot. */
+uint32_t wake_count(void);
 
 /* Feed every AEC frame here. Reports the wake word through the callback. */
 void wake_process(const aec_frame_t *frame);

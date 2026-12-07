@@ -1,10 +1,12 @@
 #include "wake.h"
 
+#include <stdatomic.h>
 #include "bsp/esp-box-3.h"
 #include "button_gpio.h"
 #include "iot_button.h"
 
 static wake_cb_t s_cb;
+static atomic_uint s_wake_count;
 
 static void on_click(void *button, void *arg)
 {
@@ -36,9 +38,15 @@ esp_err_t wake_init(wake_cb_t cb)
     return ESP_OK;
 }
 
+uint32_t wake_count(void)
+{
+    return atomic_load_explicit(&s_wake_count, memory_order_relaxed);
+}
+
 void wake_process(const aec_frame_t *frame)
 {
     if (frame->wake_word) {
+        atomic_fetch_add_explicit(&s_wake_count, 1, memory_order_relaxed);
         s_cb(WAKE_EVENT_WORD);
     }
 }

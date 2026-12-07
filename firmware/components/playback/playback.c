@@ -24,6 +24,8 @@ static bool s_muted;
 static bool s_has_carry;
 static uint8_t s_carry;
 static SemaphoreHandle_t s_lock;
+static uint32_t s_underruns;
+static uint32_t s_overflows;
 
 static void ring_write(const uint8_t *data, size_t len)
 {
@@ -64,6 +66,7 @@ void playback_push(const uint8_t *pcm, size_t len)
     }
     size_t room = CAPACITY - s_count;
     if (len > room) {
+        s_overflows++;
         ESP_LOGW(TAG, "buffer full, dropping %u bytes", (unsigned)(len - room));
         len = room & ~(size_t)1;
     }
@@ -81,6 +84,15 @@ void playback_flush(void)
     s_muted = true;
     xSemaphoreGive(s_lock);
     audio_io_mute(true);
+}
+
+void playback_get_stats(playback_stats_t *out)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    out->underruns = s_underruns;
+    out->overflows = s_overflows;
+    out->buffer_ms = (uint32_t)(s_count / BYTES_PER_MS);
+    xSemaphoreGive(s_lock);
 }
 
 bool playback_active(void)
@@ -105,6 +117,7 @@ static void playback_task(void *arg)
         }
         size_t n = s_primed ? ring_read(chunk, CHUNK_BYTES) : 0;
         if (s_primed && n == 0) {
+            s_underruns++;
             s_primed = false;
         }
         xSemaphoreGive(s_lock);

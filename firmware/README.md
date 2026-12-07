@@ -10,6 +10,7 @@
 - `playback`：约 1 秒的环形缓冲，攒够 150 ms 才开始播放。`playback_flush()` 清空缓冲并静音功放。
 - `lan_link`：Wi-Fi STA、mDNS 解析、WebSocket 客户端。断线后每 2 秒重连。
 - `main/session.c`：待机、等待开始、会话中三个状态。上行按 20 ms（640 字节）一帧发送。
+- `main/telemetry.c`：设备会上报遥测，后台用 `xiaodou-logs` 查看。
 
 ## 烧录与配置
 

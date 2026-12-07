@@ -1,5 +1,6 @@
 #include "lan_link.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include "cJSON.h"
@@ -8,6 +9,7 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_netif.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_websocket_client.h"
 #include "esp_wifi.h"
@@ -37,6 +39,30 @@ static esp_websocket_client_handle_t s_client;
 static volatile int64_t s_last_rx_ms;
 static char s_device_id[24];
 static char s_text[TEXT_MAX];
+static atomic_uint s_reconnects;
+static bool s_connected_once;
+
+static const char *reset_reason_name(void)
+{
+    switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return "poweron";
+    case ESP_RST_EXT: return "ext";
+    case ESP_RST_SW: return "sw";
+    case ESP_RST_PANIC: return "panic";
+    case ESP_RST_INT_WDT: return "int_wdt";
+    case ESP_RST_TASK_WDT: return "task_wdt";
+    case ESP_RST_WDT: return "wdt";
+    case ESP_RST_DEEPSLEEP: return "deepsleep";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_SDIO: return "sdio";
+    case ESP_RST_USB: return "usb";
+    case ESP_RST_JTAG: return "jtag";
+    case ESP_RST_EFUSE: return "efuse";
+    case ESP_RST_PWR_GLITCH: return "pwr_glitch";
+    case ESP_RST_CPU_LOCKUP: return "cpu_lockup";
+    default: return "unknown";
+    }
+}
 
 static int64_t now_ms(void)
 {
@@ -89,6 +115,26 @@ esp_err_t lan_link_send_playback_flushed(void)
     return send_type("playback.flushed");
 }
 
+esp_err_t lan_link_send_telemetry(const char *json)
+{
+    return send_text(json);
+}
+
+uint32_t lan_link_reconnects(void)
+{
+    return atomic_load_explicit(&s_reconnects, memory_order_relaxed);
+}
+
+bool lan_link_rssi(int *dbm)
+{
+    wifi_ap_record_t ap;
+    if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK) {
+        return false;
+    }
+    *dbm = ap.rssi;
+    return true;
+}
+
 esp_err_t lan_link_send_audio(const int16_t *pcm, size_t bytes)
 {
     esp_websocket_client_handle_t client = s_client;
@@ -101,9 +147,10 @@ esp_err_t lan_link_send_audio(const int16_t *pcm, size_t bytes)
 
 static void send_hello(void)
 {
-    char msg[160];
-    snprintf(msg, sizeof(msg), "{\"type\":\"hello\",\"device_id\":\"%s\",\"fw_version\":\"%s\"}",
-             s_device_id, esp_app_get_description()->version);
+    char msg[192];
+    snprintf(msg, sizeof(msg),
+             "{\"type\":\"hello\",\"device_id\":\"%s\",\"fw_version\":\"%s\",\"reset_reason\":\"%s\"}",
+             s_device_id, esp_app_get_description()->version, reset_reason_name());
     send_text(msg);
 }
 
@@ -172,6 +219,10 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     switch (id) {
     case WEBSOCKET_EVENT_CONNECTED:
         s_last_rx_ms = now_ms();
+        if (s_connected_once) {
+            atomic_fetch_add_explicit(&s_reconnects, 1, memory_order_relaxed);
+        }
+        s_connected_once = true;
         xEventGroupClearBits(s_events, LINK_DOWN);
         xEventGroupSetBits(s_events, LINK_UP);
         send_hello();

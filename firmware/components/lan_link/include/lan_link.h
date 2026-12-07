@@ -27,5 +27,14 @@ esp_err_t lan_link_send_session_end(const char *reason);
 esp_err_t lan_link_send_interrupt(void);
 esp_err_t lan_link_send_playback_flushed(void);
 
+/* Sends a prebuilt telemetry JSON text message. */
+esp_err_t lan_link_send_telemetry(const char *json);
+
+/* Reconnects since boot: connections after the first one. */
+uint32_t lan_link_reconnects(void);
+
+/* Wi-Fi RSSI of the current access point. False when not associated. */
+bool lan_link_rssi(int *dbm);
+
 /* One upstream audio frame: PCM int16 little endian, mono, 16 kHz. */
 esp_err_t lan_link_send_audio(const int16_t *pcm, size_t bytes);

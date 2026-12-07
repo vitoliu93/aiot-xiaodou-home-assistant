@@ -1,5 +1,6 @@
 #include "session.h"
 
+#include <stdatomic.h>
 #include <string.h>
 #include "audio_io.h"
 #include "esp_log.h"
@@ -8,6 +9,7 @@
 #include "freertos/task.h"
 #include "playback.h"
 #include "sdkconfig.h"
+#include "telemetry.h"
 
 #define UPLINK_SAMPLES 320
 #define START_TIMEOUT_MS 5000
@@ -35,6 +37,8 @@ static const char *TAG = "session";
 static QueueHandle_t s_queue;
 static volatile bool s_uplink_on;
 static state_t s_state = STATE_STANDBY;
+static atomic_uint s_button_count;
+static atomic_uint s_uplink_dropped;
 
 static int16_t s_frame[UPLINK_SAMPLES];
 static int s_frame_fill;
@@ -77,7 +81,9 @@ void session_on_audio_frame(const aec_frame_t *frame)
         s_frame_fill += n;
         offset += n;
         if (s_frame_fill == UPLINK_SAMPLES) {
-            lan_link_send_audio(s_frame, sizeof(s_frame));
+            if (lan_link_send_audio(s_frame, sizeof(s_frame)) != ESP_OK) {
+                atomic_fetch_add_explicit(&s_uplink_dropped, 1, memory_order_relaxed);
+            }
             s_frame_fill = 0;
         }
     }
@@ -103,6 +109,9 @@ static void handle(event_t ev)
         if (s_state == STATE_STANDBY) {
             if (lan_link_send_session_start(ev == EV_WORD ? "wake" : "button") == ESP_OK) {
                 s_state = STATE_STARTING;
+                if (ev == EV_CLICK) {
+                    atomic_fetch_add_explicit(&s_button_count, 1, memory_order_relaxed);
+                }
             }
         } else if (s_state == STATE_ACTIVE) {
             barge_in();
@@ -118,6 +127,7 @@ static void handle(event_t ev)
             lan_link_send_session_end("user");
             playback_flush();
             enter_standby();
+            telemetry_send();
         }
         break;
     case EV_STARTED:
@@ -126,6 +136,7 @@ static void handle(event_t ev)
         break;
     case EV_END:
         enter_standby();
+        telemetry_send();
         break;
     case EV_INTERRUPT:
         playback_flush();
@@ -180,8 +191,18 @@ const lan_link_handlers_t *session_link_handlers(void)
     return &s_handlers;
 }
 
+uint32_t session_button_count(void)
+{
+    return atomic_load_explicit(&s_button_count, memory_order_relaxed);
+}
+
+uint32_t session_uplink_dropped(void)
+{
+    return atomic_load_explicit(&s_uplink_dropped, memory_order_relaxed);
+}
+
 void session_init(void)
 {
     s_queue = xQueueCreate(16, sizeof(event_t));
-    xTaskCreate(session_task, "session", 4096, NULL, 5, NULL);
+    xTaskCreate(session_task, "session", 5120, NULL, 5, NULL);
 }
