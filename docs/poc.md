@@ -12,9 +12,9 @@ AEC 不能砍。全双工时扬声器在播模型自己的声音，麦克风会�
 
 ## 步骤
 
-1. **开通与配置。** 开通豆包语音（Seeduplex）、火山方舟、RTC 应用。专业模型用 `doubao-seed-2-1-pro-260915`，不用即将下线的 `doubao-seed-2-0-pro-260215`。密钥只写入 `config/xiaodou.yaml`。
+1. **开通与配置。** 开通豆包语音（Seeduplex，新版控制台 API Key）和火山方舟。方舟模型用 `deepseek-v4-1-flash-economy-261017`，关掉深度思考。密钥放在 `~/.config/volcengine/credentials.yaml`。
 2. **后台骨架。** 配置加载、会话状态机、天气 skill。天气先用文本调用跑通。
-3. **打通混合编排会话。** `OutputMode = 1` + `LLMConfig`，挂天气工具。用 `host/tools/sim_device.py` 和电脑耳麦验证：能听能说，能查天气并念出来。外放时用耳机避免回声。
+3. **打通 Seeduplex 会话。** 后台直连 Seeduplex WebSocket，挂前台工具 `handle_request` 和 `list_tasks`。先用 `host/tools/converse_file.py`（合成语音）验证，再用 `host/tools/sim_device.py` 和电脑耳麦验证：能听能说，能查天气并念出来。外放时用耳机避免回声。
 4. **设备音频闭环。** ESP32-S3 上实现采集、播放、局域网 WebSocket、AEC（FD 模式 + 播放参考）、播放缓冲 flush。
 5. **开门方式。** 先按键或现成 WakeNet。必须用「小豆小豆」时再上 MultiNet，拼音 `xiao dou xiao dou`，接受更高误唤。
 6. **打断联调。** 模型说话时插话，播放立刻停，模型转向新问题，没有自己和自己对话。
@@ -29,3 +29,13 @@ AEC 不能砍。全双工时扬声器在播模型自己的声音，麦克风会�
 - [ ] 外放条件下全双工和打断都没有明显自激。
 
 延迟不设 SLA。验收时记录每轮实际往返时间，和账单一起作为量产决策依据。
+
+## 办公室试用
+
+原型先放在办公室，用工作 Mac 作后台。
+
+- **网络**：公司 Wi-Fi 常开启客户端隔离，设备连不到 Mac；企业认证（802.1X）的 Wi-Fi 在 ESP32 上也难配置。准备一台随身路由器或手机热点，设备和 Mac 都连它。
+- **找到 Mac**：设备用 mDNS 主机名连 Mac，见 [protocol.md](protocol.md)。
+- **不休眠**：后台用 `caffeinate -i uv run xiaodou-host ...` 启动，Mac 不合盖。
+- **防火墙**：第一次启动时 macOS 会问是否允许接入连接，选允许。公司若管控电脑，正式试用前先在办公室跑一次 `cloud.path: fake` 的连通测试。
+- **噪声**：POC 没有降噪。记录误唤醒和识别错误的情况，作为下一阶段加降噪的依据。

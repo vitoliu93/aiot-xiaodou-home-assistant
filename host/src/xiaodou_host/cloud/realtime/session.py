@@ -1,8 +1,247 @@
-"""Path B: Seeduplex Realtime WebSocket. Tools via session.tools."""
+"""Seeduplex Realtime WebSocket session (main path).
+
+Spec: https://docs.volcengine.com/docs/6561/2549778 and access guide 6561/2549732.
+Uplink: PCM 16 kHz int16, base64 in input_audio_buffer.append.
+Downlink: response.output_audio.delta, pcm_s16le 24 kHz, resampled to 16 kHz here.
+Tools: session.tools; on response.function_call_arguments.done we run the skill and
+reply with conversation.item.create (role=tool, same call_id).
+"""
+
+import asyncio
+import base64
+import json
+import logging
+import time
+from collections.abc import AsyncIterator
+from typing import Any
+
+import websockets
+
+from ...audio.resample import Resampler24to16
+from ...clock import today
+from ...skills import REGISTRY, Skill, call
+from ..base import CloudEvent
+
+log = logging.getLogger(__name__)
 
 ENDPOINT = "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue"
+MODEL = "1.2.6.1"
+DEFAULT_VOICE = "zh_female_vv_uranus_bigtts"
+DEFAULT_INSTRUCTIONS = (
+    "你是小豆，一个家用语音助手，负责和用户对话、接收任务。说话简短、口语化。"
+    "用户提问或提要求时（查天气、算数、查资料、做事情），调用 handle_request，不要自己编答案；"
+    "用户问之前交代的任务进度时，调用 list_tasks。纯闲聊直接回答。"
+)
+ANNOUNCE_GRACE_S = 1.5  # wait this long after the user stops talking before announcing
+ANNOUNCE_START_TIMEOUT_S = 5  # after a commit, treat as busy until its audio starts, at most this long
 
 
 class RealtimeSession:
+    def __init__(self, api_key: str, voice: str = "", instructions: str = "", endpoint: str = ENDPOINT,
+                 on_text=None, tools: dict[str, Skill] | None = None) -> None:
+        self.api_key = api_key
+        self.voice = voice or DEFAULT_VOICE
+        self.instructions = instructions or DEFAULT_INSTRUCTIONS
+        self.endpoint = endpoint
+        self.on_text = on_text or (lambda kind, text: None)
+        self.tools = tools if tools is not None else REGISTRY
+        self._user_talking = False
+        self._user_done_at = 0.0
+        self._tools_running = 0
+        self._commit_sent_at = 0.0  # an announcement sent, its audio not started yet
+        self._announce_lock = asyncio.Lock()
+        self._interrupts = 0
+        self._responses_started = 0
+        self.ws = None
+        self.session_id: str | None = None
+        self._out: asyncio.Queue[bytes | CloudEvent] = asyncio.Queue()
+        self._reader: asyncio.Task | None = None
+        self._resampler = Resampler24to16()
+        self._generating = False
+        self._play_until = 0.0  # when the device finishes playing what we sent (audio arrives faster than real time)
+        self._response_id: str | None = None
+        self._dropped_response: str | None = None
+        self._closed = asyncio.Event()
+        self.dropped_deltas = 0
+
+    @property
+    def speaking(self) -> bool:
+        return self._generating or time.monotonic() < self._play_until
+
+    def _session_body(self) -> dict[str, Any]:
+        return {
+            "model": MODEL,
+            "instructions": f"{self.instructions}\n现在是 {today()}。",
+            "audio": {
+                "input": {"format": {"type": "pcm", "rate": 16000}},
+                "output": {"format": {"type": "pcm_s16le", "rate": 24000}, "voice": self.voice},
+            },
+            "tools": [s.as_tool() for s in self.tools.values()],
+        }
+
     async def start(self) -> None:
-        raise NotImplementedError("fallback path")
+        self.ws = await websockets.connect(self.endpoint, additional_headers={"X-Api-Key": self.api_key},
+                                           open_timeout=10, max_size=None)
+        await self._send({"type": "session.create", "session": self._session_body()})
+        msg = json.loads(await asyncio.wait_for(self.ws.recv(), 10))
+        if msg.get("type") != "session.created":
+            await self.ws.close()
+            raise RuntimeError(f"session.create failed: {json.dumps(msg, ensure_ascii=False)[:500]}")
+        self.session_id = (msg.get("session") or {}).get("id")
+        self._reader = asyncio.create_task(self._read())
+
+    async def _send(self, event: dict[str, Any]) -> None:
+        await self.ws.send(json.dumps(event, ensure_ascii=False))
+
+    async def send_audio(self, pcm: bytes) -> None:
+        if self._closed.is_set():
+            return
+        await self._send({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm).decode()})
+
+    async def mute(self, muted: bool) -> None:
+        await self._send({"type": "input_audio_mute.commit" if muted else "input_audio_unmute.commit"})
+
+    async def announce(self, text: str, wait_s: float = 60) -> bool:
+        """Speak text via speech_text_buffer.commit once nobody is talking.
+        True only when it played to the end; False if it never got a turn, never started, or was interrupted."""
+        deadline = time.monotonic() + wait_s
+        async with self._announce_lock:
+            while self._busy():
+                if self._closed.is_set() or time.monotonic() > deadline:
+                    return False
+                await asyncio.sleep(0.2)
+            if self._closed.is_set():
+                return False
+            before = self._interrupts
+            responses = self._responses_started
+            self._commit_sent_at = time.monotonic()
+            await self._send({"type": "speech_text_buffer.commit", "text": text})
+            start_by = time.monotonic() + ANNOUNCE_START_TIMEOUT_S
+            while self._responses_started == responses and time.monotonic() < start_by and self._interrupts == before:
+                await asyncio.sleep(0.05)
+            started = self._responses_started > responses
+            while self.speaking and self._interrupts == before and not self._closed.is_set():
+                await asyncio.sleep(0.2)
+            ok = started and self._interrupts == before and not self._closed.is_set()
+            self.on_text("announce" if ok else "announce_failed", text)
+            return ok
+
+    def _busy(self) -> bool:
+        now = time.monotonic()
+        return (self.speaking or self._user_talking or self._tools_running > 0
+                or now < self._user_done_at + ANNOUNCE_GRACE_S
+                or now < self._commit_sent_at + ANNOUNCE_START_TIMEOUT_S)
+
+    async def receive(self) -> AsyncIterator[bytes | CloudEvent]:
+        while True:
+            item = await self._out.get()
+            yield item
+            if isinstance(item, CloudEvent) and item.kind == "closed":
+                return
+
+    async def interrupt(self) -> None:
+        self._stop_playback()
+        if self._generating:
+            self._generating = False
+            await self._send({"type": "response.cancel"})
+
+    def _stop_playback(self) -> None:
+        self._interrupts += 1
+        self._drain_audio()
+        self._play_until = time.monotonic()
+        self._dropped_response = self._response_id
+
+    def _drain_audio(self) -> None:
+        kept = []
+        while not self._out.empty():
+            item = self._out.get_nowait()
+            if isinstance(item, CloudEvent):
+                kept.append(item)
+        for item in kept:
+            self._out.put_nowait(item)
+
+    async def _read(self) -> None:
+        try:
+            async for raw in self.ws:
+                await self._handle(json.loads(raw))
+        except websockets.ConnectionClosed:
+            pass
+        except Exception:
+            log.exception("realtime reader failed")
+        finally:
+            self._closed.set()
+            await self._out.put(CloudEvent("closed"))
+
+    async def _handle(self, msg: dict[str, Any]) -> None:
+        t = msg.get("type", "")
+        if t != "response.output_audio.delta":
+            log.debug("event %s %s", t, json.dumps(msg, ensure_ascii=False)[:300])
+        if t == "response.output_audio.started":
+            self._generating = True
+            self._responses_started += 1
+            self._commit_sent_at = 0.0
+            self._response_id = msg.get("response_id")
+            if self._response_id != self._dropped_response:
+                self._dropped_response = None
+        elif t == "response.output_audio.delta":
+            rid = msg.get("response_id")
+            if self._dropped_response is not None and rid in (self._dropped_response, None):
+                self.dropped_deltas += 1
+                return
+            pcm16 = self._resampler.process(base64.b64decode(msg.get("delta", "")))
+            if pcm16:
+                now = time.monotonic()
+                self._play_until = max(now, self._play_until) + len(pcm16) / 32000
+                await self._out.put(pcm16)
+        elif t in ("response.output_audio.done", "response.canceled"):
+            self._generating = False
+        elif t == "conversation.item.input_audio_transcription.started":
+            self._user_talking = True
+            if self.speaking:  # user barges in while the model talks or the device still plays
+                was_generating = self._generating
+                self._stop_playback()
+                await self._out.put(CloudEvent("interrupted"))
+                if was_generating:
+                    self._generating = False
+                    await self._send({"type": "response.cancel"})
+        elif t == "conversation.item.input_audio_transcription.completed":
+            self._user_talking = False
+            self._user_done_at = time.monotonic()
+            self.on_text("user", msg.get("transcript") or msg.get("text") or "")
+        elif t == "response.output_text.done":
+            self.on_text("assistant", msg.get("text") or "")
+        elif t == "response.function_call_arguments.done":
+            asyncio.create_task(self._run_tools(msg))
+        elif t == "error":
+            log.error("realtime error: %s", json.dumps(msg, ensure_ascii=False)[:500])
+        elif t == "session.closed":
+            await self.ws.close()
+
+    async def _run_tools(self, msg: dict[str, Any]) -> None:
+        self._tools_running += 1
+        try:
+            await self._run_tool_items(msg.get("items") or [msg])
+        finally:
+            self._tools_running -= 1
+
+    async def _run_tool_items(self, items: list[dict[str, Any]]) -> None:
+        for it in items:
+            name, args, call_id = it.get("name", ""), it.get("arguments", "{}"), it.get("call_id", "")
+            self.on_text("tool", f"{name}({args})")
+            result = await call(name, args, self.tools)
+            self.on_text("tool_result", result)
+            await self._send({
+                "type": "conversation.item.create",
+                "items": [{"call_id": call_id, "role": "tool", "content": [{"type": "input_text", "text": result}]}],
+            })
+
+    async def close(self) -> None:
+        if self.ws is None or self._closed.is_set():
+            return
+        try:
+            await self._send({"type": "session.close"})
+            await asyncio.wait_for(self._closed.wait(), 5)
+        except Exception:
+            pass
+        finally:
+            await self.ws.close()

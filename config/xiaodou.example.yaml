@@ -1,4 +1,7 @@
-# 复制为 config/xiaodou.yaml 后填写。该文件已被 .gitignore 忽略，建议 chmod 600。
+# 复制为 config/xiaodou.yaml。该文件已被 .gitignore 忽略。
+# 本文件只放项目设置；密钥统一放在 credentials_file 指向的共用文件里。
+
+credentials_file: ~/.config/volcengine/credentials.yaml
 
 gateway:
   host: 0.0.0.0
@@ -8,28 +11,22 @@ session:
   idle_timeout_s: 30
 
 cloud:
-  path: rtc            # rtc（主路径）或 realtime（备选）
-
-volcengine:
-  access_key_id: ""
-  secret_access_key: ""
-  region: cn-north-1
-
-rtc:
-  app_id: ""
-  app_key: ""
-  room_id_prefix: xiaodou
-  bridge_socket: /tmp/xiaodou-rtc-bridge.sock
+  path: realtime       # realtime（Seeduplex WebSocket）或 fake（本地回环，不连云，用于联调设备）
 
 seeduplex:
-  app_id: ""
-  access_token: ""
-  voice: ""
+  voice: zh_female_vv_uranus_bigtts
+  instructions: ""     # 留空用默认人设
 
 ark:
-  api_key: ""
-  model: doubao-seed-2-1-pro-260915
+  model: deepseek-v4-1-flash-economy-261017
+  reasoning_effort: none   # 语音对话关掉深度思考，降低时延
+
+tasks:
+  data_dir: ~/.local/share/xiaodou   # 任务库 tasks.db 和执行者工作目录 work/
+  route_threshold: 0.7     # System One 判为 simple 的概率低于它时，按复杂任务处理
+  max_parallel: 1          # 同时运行的执行者数
+  timeout_min: 60          # 单个任务的时限
+  claude_model: sonnet     # 执行者用的模型；留空用 Claude Code 默认
 
 weather:
-  provider: ""
-  api_key: ""
+  provider: open-meteo # 不需要密钥

@@ -1,0 +1,119 @@
+"""Run complex tasks with a headless Claude Code, one task at a time (configurable)."""
+
+import asyncio
+import json
+import logging
+import re
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+
+from .store import Task, TaskStore
+
+log = logging.getLogger(__name__)
+
+DEFAULT_COMMAND = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions"]
+
+PROMPT = """你是家用语音助手「小豆」的后台执行者。用户用语音提出了下面的任务，请独立完成，不要向用户提问；信息不全时按最合理的理解去做，并在结果里说明你的假设。
+
+用户原话：{request}
+
+要求：
+- 需要上网时自己搜索和阅读网页；需要保存到 Google Doc 时用 Google Docs / Google Drive 工具新建文档。
+- 当前工作目录是本任务专用目录，临时文件放这里。
+- 完成后，最后一条消息只写给用户听的结果摘要：中文、口语化、不超过 80 字。
+- 如果产出了文档或网页链接，摘要后另起一行写：LINK: <链接>
+"""
+
+STREAM_LINE_LIMIT = 64 * 1024 * 1024  # stream-json lines carry whole tool results
+
+LINK_RE = re.compile(r"^LINK:\s*(\S+)\s*$", re.M)
+
+
+def parse_result(text: str) -> tuple[str, str | None]:
+    m = LINK_RE.search(text)
+    link = m.group(1) if m else None
+    summary = LINK_RE.sub("", text).strip()
+    return summary, link
+
+
+class Runner:
+    def __init__(self, store: TaskStore, workdir: Path, on_finished: Callable[[Task], Awaitable[None]],
+                 command: list[str] | None = None, max_parallel: int = 1, timeout_s: float = 3600) -> None:
+        self.store = store
+        self.workdir = workdir
+        self.on_finished = on_finished
+        self.command = command or DEFAULT_COMMAND
+        self.sem = asyncio.Semaphore(max_parallel)
+        self.timeout_s = timeout_s
+        self.wake = asyncio.Event()
+        self.running: set[asyncio.Task] = set()
+
+    def submit(self, request: str) -> Task:
+        task = self.store.add(request)
+        self.wake.set()
+        return task
+
+    async def loop(self) -> None:
+        while True:
+            await self.sem.acquire()
+            task = self.store.next_queued()
+            if task is None:
+                self.sem.release()
+                self.wake.clear()
+                await self.wake.wait()
+                continue
+            self.store.start(task.id)
+            t = asyncio.create_task(self._run(task))
+            self.running.add(t)
+            t.add_done_callback(self.running.discard)
+
+    async def _run(self, task: Task) -> None:
+        d = self.workdir / str(task.id)
+        d.mkdir(parents=True, exist_ok=True)
+        log.info("task %d started: %s", task.id, task.request)
+        try:
+            result = await asyncio.wait_for(self._exec(task, d), self.timeout_s)
+            if result.get("is_error"):
+                self.store.fail(task.id, str(result.get("result") or result.get("subtype") or "执行出错")[:500])
+            else:
+                summary, link = parse_result(result.get("result") or "")
+                self.store.finish(task.id, summary or "做完了。", link)
+        except asyncio.TimeoutError:
+            self.store.fail(task.id, f"超过 {int(self.timeout_s // 60)} 分钟没做完")
+        except Exception as e:
+            log.exception("task %d crashed", task.id)
+            self.store.fail(task.id, f"{type(e).__name__}: {e}"[:500])
+        finally:
+            self.sem.release()
+        done = self.store.get(task.id)
+        log.info("task %d %s: %s", task.id, done.status, done.summary or done.error)
+        try:
+            await self.on_finished(done)
+        except Exception:
+            log.exception("on_finished failed for task %d", task.id)
+
+    async def _exec(self, task: Task, d: Path) -> dict:
+        proc = await asyncio.create_subprocess_exec(
+            *self.command, PROMPT.format(request=task.request), cwd=d,
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            limit=STREAM_LINE_LIMIT,
+        )
+        result: dict = {}
+        try:
+            with open(d / "stream.jsonl", "wb") as f:
+                async for line in proc.stdout:
+                    f.write(line)
+                    try:
+                        ev = json.loads(line)
+                    except ValueError:
+                        continue
+                    if ev.get("type") == "result":
+                        result = ev
+            await proc.wait()
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+        if not result:
+            return {"is_error": True, "result": f"执行者没有返回结果（退出码 {proc.returncode}）"}
+        return result

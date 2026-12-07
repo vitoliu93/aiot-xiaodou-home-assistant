@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目定位
 
-小豆是跑在用户电脑上的本机 Agent 后台，加一个只管麦克风和扬声器的 ESP32-S3 局域网语音设备。设备不连云、不存密钥；会话、工具和云端接入都在本机后台。云端只用火山引擎：Seeduplex（豆包实时语音 3.0）负责听和说，方舟 `doubao-seed-2-1-pro-260915` 负责工具和推理。不要用 `doubao-seed-2-0-pro-260215`（2027-01-22 下线）。
+小豆是跑在用户电脑上的本机 Agent 后台，加一个只管麦克风和扬声器的 ESP32-S3 局域网语音设备。设备不连云、不存密钥；会话、工具和云端接入都在本机后台。小豆是前台：Seeduplex（豆包实时语音 3.0）负责听、说，把用户的请求经工具 `handle_request` 转交后台。后台用方舟 System One 判定难易：简单的由方舟 `deepseek-v4-1-flash-economy-261017`（`config/xiaodou.yaml` 的 `ark.model`，关深度思考 `reasoning_effort: none`）带工具当场答；复杂的写进任务库，由无界面 Claude Code（`claude -p`，权限全开）执行，完成后用语音播报。后台直连 Seeduplex WebSocket，不用 RTC。细节见 `docs/architecture.md`「前台与后台」。
 
 完整方案在 README 链接的 Google 文档。当前阶段是 POC，范围和验收标准见 `docs/poc.md`。POC 明确不做：降噪、波束成形、麦克风阵列、配置界面、密钥保险库、外壳、常开主机。不要顺手加这些。
 
@@ -14,32 +14,37 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```sh
 uv sync                                   # 安装依赖
-uv run pytest                             # 全部测试
+uv run pytest                             # 全部离线测试（默认跳过 live 标记）
+uv run pytest -m live                     # 联网测试（天气接口）
 uv run pytest tests/test_session.py::test_full_cycle   # 单个测试
-uv run xiaodou-host --config ../config/xiaodou.yaml    # 启动，设备网关监听 ws://0.0.0.0:8765/device
-uv run --extra sim python tools/sim_device.py          # 用电脑耳麦模拟设备（需戴耳机，没有 AEC）
+uv run xiaodou-host --config ../config/xiaodou.yaml    # 启动，设备网关监听 ws://0.0.0.0:8765/device；日志同时写 ../logs/xiaodou-host.log（含对话文本和工具调用）
+uv run --extra sim python tools/sim_device.py          # 用电脑耳麦模拟设备（需戴耳机，没有 AEC）；回车=打断
+uv run python tools/sim_device.py --silent             # 不开音频设备，只验证连通
+uv run python tools/verify_cloud.py                    # 用最便宜的调用检查方舟和 Seeduplex 凭证
+uv run python tools/converse_file.py "北京今天天气怎么样" -v   # 合成语音和真实云端对话一轮（会产生少量费用）；--barge 测打断
 ```
-
-RTC 桥接进程：`cmake -S host/rtc_bridge -B host/rtc_bridge/build && cmake --build host/rtc_bridge/build`。火山 RTC SDK 放在 `host/rtc_bridge/third_party/`，不进仓库。
 
 固件（需要 ESP-IDF v5.x，在 `firmware/` 下）：`idf.py set-target esp32s3 && idf.py build`。
 
-本机配置：复制 `config/xiaodou.example.yaml` 为 `config/xiaodou.yaml`（已被忽略）。`config.py` 只解析 `gateway`、`session`、`cloud` 三段，其余各段原样放进 `Config.secrets`。
+本机配置：复制 `config/xiaodou.example.yaml` 为 `config/xiaodou.yaml`（已被忽略）。密钥不在项目里，统一放在 `~/.config/volcengine/credentials.yaml`（多项目共用，权限 600），由 `credentials_file` 引用。`config.py` 解析 `gateway`、`session`、`cloud` 三段，其余设置进 `Config.settings`，凭证进 `Config.credentials`。
 
 ## 架构要点
 
-**三个进程，两种语言。** Python 后台是中枢。C++ `rtc_bridge` 只做 RTC 入房和音频进出，因为火山 RTC 只有 Native/Web SDK，没有 Python 版。两者走本机 Unix socket（路径在 `rtc.bridge_socket`）。固件是第三个进程，经局域网 WebSocket 连后台。
+**两个进程。** Python 后台是中枢；固件经局域网 WebSocket 连后台。后台对每个设备会话开一条到 Seeduplex 的 WebSocket。
 
-**云端两条路径，共用 `cloud/base.py` 的 `CloudSession` 接口。**
-- `cloud/rtc`（主路径）：调 `StartVoiceChat`，`OutputMode = 1` + `LLMConfig` 混合编排。每轮同时送 Seeduplex 和 Pro，由火山根据「Pro 是否调工具」选输出。后台不自研这套选择逻辑。
-- `cloud/realtime`（备选）：直连 Seeduplex Realtime WebSocket，工具走 `session.tools`，难题在工具实现里转调 Pro。
-- 配置项 `cloud.path` 选路径。
+**云端会话** 实现 `cloud/base.py` 的 `CloudSession` 接口，`cloud.path` 选实现：
+- `cloud/realtime/session.py`：Seeduplex Realtime WebSocket，事件表见 `docs/architecture.md`。下行 24 kHz 经 `audio/resample.py` 连续重采样到 16 kHz。
+- `cloud/fake.py`：本地回环，不连云，用于联调设备和测试。
+- `session.tools` 必须用扁平格式 `{"type": "function", "name", "description", "parameters"}`；嵌套在 `function` 下会被静默忽略（实测）。
+- 工具调用：收到 `response.function_call_arguments.done` 后执行 skill，用 `conversation.item.create`（`role: tool`，同一 `call_id`）回传。
+- 云端打断：模型说话时收到 `transcription.started` 即视为用户插话，向设备发 `interrupt`。
+- 关会话先发 `session.close`，等 `session.closed` 再断开。
 
-**工具以纯函数为中心。** `skills/` 里每个工具注册到 `REGISTRY`（名称、描述、JSON Schema 参数、async 函数）。Function Calling 和 `mcp/` 都只是读 `REGISTRY` 的薄适配层。新增 skill 用同一种注册方式，不另做框架。
+**工具以纯函数为中心。** `skills/` 里每个工具注册到 `REGISTRY`（名称、描述、JSON Schema 参数、async 函数），统一经 `skills.call(name, arguments_json)` 调用，异常转成 `{"error": ...}` 回给模型。工具结果要短，会被模型念出来。新增 skill 用同一种注册方式，不另做框架。skill 只给快答模型（`tasks/quick.py`）用；Seeduplex 只挂 `tasks/frontdesk.py` 的 `handle_request` 和 `list_tasks`。
 
 **局域网协议只写在 `docs/protocol.md`。** 后台 `gateway/protocol.py` 和固件 `lan_link` 都按它实现，改协议先改文档，再同步两端和 `tests/test_protocol.py`。
 
-**会话状态机** 在 `session/state.py`：IDLE → ACTIVE → CLOSING → IDLE，转移表是唯一合法路径，非法事件抛 `ValueError`。
+**会话** 分两层：`session/state.py` 是转移表（IDLE → ACTIVE → CLOSING → IDLE，非法事件抛 `ValueError`）；`session/controller.py` 的 `DeviceSession` 每条设备连接一个，驱动状态机、桥接上下行音频、按「无有声下行音频」判空闲超时（峰值阈值 `VOICE_PEAK`）。
 
 ## 音频硬约束
 
@@ -51,4 +56,4 @@ RTC 桥接进程：`cmake -S host/rtc_bridge -B host/rtc_bridge/build && cmake -
 
 ## 文档约定
 
-`docs/open-questions.md` 记录尚未核实的接口细节（工具调用回传通道、空闲超时字段名、`LLMConfig.MCP` 可达性等）。实现到相关模块前先查火山官方文档确认，不臆造字段名；确认后把结论写进对应文档并删掉该条。
+`docs/open-questions.md` 记录尚未核实的接口细节。实现到相关模块前先查火山官方文档确认，不臆造字段名；确认后把结论写进对应文档并删掉该条。

@@ -1,25 +1,44 @@
 import asyncio
 import logging
+from collections.abc import Callable
 
 import websockets
 
+from ..cloud import CloudSession, create_session
 from ..config import Config
+from ..session.controller import DeviceSession
 from . import protocol
 
 log = logging.getLogger(__name__)
 
 
-async def handle(ws) -> None:
-    async for frame in ws:
-        if isinstance(frame, bytes):
-            continue  # TODO(POC-4): 上行 PCM 交给会话
-        msg = protocol.decode(frame)
-        log.info("device -> %s", msg["type"])
-        if msg["type"] == "ping":
-            await ws.send(protocol.encode("pong", ts=msg.get("ts")))
+def make_handler(cloud_factory: Callable[[], CloudSession], idle_timeout_s: float, desk=None):
+    async def handle(ws) -> None:
+        session = DeviceSession(ws, cloud_factory, idle_timeout_s, desk)
+        try:
+            async for frame in ws:
+                if isinstance(frame, bytes):
+                    await session.on_audio(frame)
+                    continue
+                try:
+                    msg = protocol.decode(frame)
+                except ValueError as e:
+                    await ws.send(protocol.encode("error", code="bad_message", message=str(e)))
+                    continue
+                await session.on_control(msg)
+        except websockets.ConnectionClosed:
+            pass
+        finally:
+            await session.shutdown()
+
+    return handle
 
 
-async def serve(config: Config) -> None:
-    async with websockets.serve(handle, config.gateway.host, config.gateway.port):
+async def serve(config: Config, ready: asyncio.Event | None = None, desk=None) -> None:
+    tools = desk.tools() if desk else None
+    handler = make_handler(lambda: create_session(config, tools), config.session.idle_timeout_s, desk)
+    async with websockets.serve(handler, config.gateway.host, config.gateway.port):
         log.info("gateway on ws://%s:%d/device", config.gateway.host, config.gateway.port)
+        if ready:
+            ready.set()
         await asyncio.Future()

@@ -1,3 +1,3 @@
-from .registry import REGISTRY, Skill
+from .registry import REGISTRY, Skill, call
 
-__all__ = ["REGISTRY", "Skill"]
+__all__ = ["REGISTRY", "Skill", "call"]

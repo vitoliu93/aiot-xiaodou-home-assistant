@@ -6,42 +6,108 @@
 | --- | --- | --- |
 | 设备 | 离线唤醒或按键开门；16 kHz 单声道采集；AEC；上送处理后的音频；播放下行音频；打断时冲刷播放缓冲 | 不跑大模型，不连火山，不存 API Key |
 | 局域网 | 设备与本机后台之间的音频和控制通道，见 [protocol.md](protocol.md) | 不把原始麦克风流直接送公网 |
-| 本机后台 | 会话状态机、设备网关、云端连接、工具执行、配置加载 | 不做保险库、配置界面，不自研「谁来回答」的编排器 |
-| 火山云 | Seeduplex 听和说；Seed-2.1-Pro 推理和工具决策 | 不做唤醒 |
+| 本机后台 | 会话状态机、设备网关、云端会话、工具执行、配置加载 | 不做保险库、配置界面 |
+| 火山云 | Seeduplex 听、说、决定何时转交请求；System One 判定请求难易；方舟模型当场回答简单请求 | 不做唤醒 |
+| 执行者 | 无界面 Claude Code，在后台执行复杂任务（上网、读网页、写 Google Doc） | 不和用户直接对话 |
 
 ## 本机后台模块
 
 | 模块 | 目录 | 职责 |
 | --- | --- | --- |
-| 配置加载 | `config.py` | 读取 `config/xiaodou.yaml` |
-| 设备网关 | `gateway/` | 接受设备 WebSocket 连接，收上行 PCM，下发音频和控制，把打断转给播放通路 |
-| 会话状态机 | `session/` | 待机 → 会话中 → 结束中 → 待机；建连、空闲超时、异常重连、优雅关闭 |
-| 云端连接器 | `cloud/` | `CloudSession` 接口，两种实现：`rtc`（主路径）和 `realtime`（备选） |
-| 工具 | `skills/` | 纯函数实现；POC 只有天气 |
-| MCP 适配 | `mcp/` | 把 `skills` 包成 MCP Server，供 `LLMConfig.MCP` 使用 |
+| 配置加载 | `config.py` | 读取 `config/xiaodou.yaml`，再读 `credentials_file` 指向的共用凭证 |
+| 设备网关 | `gateway/` | 接受设备 WebSocket 连接，收上行 PCM，下发音频和控制 |
+| 会话 | `session/` | 状态机（待机 → 会话中 → 结束中 → 待机）；每条设备连接一个 `DeviceSession`，桥接音频、判空闲超时 |
+| 云端会话 | `cloud/` | `CloudSession` 接口；`realtime` 是 Seeduplex WebSocket，`fake` 是本地回环 |
+| 音频 | `audio/` | 24 kHz → 16 kHz 连续重采样 |
+| 工具 | `skills/` | 纯函数实现，统一经 `skills.call` 调用。供快答模型使用，不直接挂给 Seeduplex |
+| 任务 | `tasks/` | 前台工具（`frontdesk.py`）、难易判定（`router.py`）、快答（`quick.py`）、任务库（`store.py`）、执行调度（`runner.py`） |
 
-工具以纯函数为中心。Function Calling（`LLMConfig.Tools`、Realtime 的 `session.tools`）和 MCP 都是薄适配层，调用同一份函数。
+## 云端接入：Seeduplex Realtime WebSocket
 
-## 云端接入
+后台直连 `wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue`，请求头 `X-Api-Key` 用豆包语音新版控制台的 API Key。一个设备会话对应一条 WebSocket。
 
-**路径 A（主路径）：RTC 混合编排。** 后台调用 `StartVoiceChat`，`OutputMode = 1`，同时配置 `LLMConfig`（模型 `doubao-seed-2-1-pro-260915`）。每轮同时送给 Seeduplex 和 Pro；Pro 要调工具就用 Pro 的输出，否则用 Seeduplex 的输出。后台不自研这套选择逻辑。
+| 事件 | 方向 | 用途 |
+| --- | --- | --- |
+| `session.create` / `session.created` | 上 / 下 | 建会话。模型固定 `1.2.6.1`；输入 `pcm` 16 kHz；输出 `pcm_s16le` 24 kHz；带 `instructions`、`voice`、`tools` |
+| `input_audio_buffer.append` | 上 | 上行音频，Base64 放在 `audio` 字段，20 ms 一包，按实时节奏发送 |
+| `response.output_audio.delta` | 下 | 下行音频，Base64 放在 `delta` 字段 |
+| `conversation.item.input_audio_transcription.started` | 下 | 识别到用户开口。模型正在说话时收到它，视为用户插话，通知设备冲刷播放缓冲 |
+| `response.cancel` | 上 | 设备侧判定打断时，取消正在进行的回复 |
+| `response.function_call_arguments.done` | 下 | 工具调用，`items[]` 带 `call_id`、`name`、`arguments` |
+| `conversation.item.create` | 上 | 回传工具结果：`role: tool`、相同 `call_id`、`content: [{type: input_text, text}]` |
+| `session.close` / `session.closed` | 上 / 下 | 关会话。必须等到 `session.closed` 再断开，否则报 `ContextCanceled` |
 
-**路径 B（备选）：Seeduplex Realtime WebSocket。** 后台直连 `wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue`，用 `session.tools` 声明工具，难题在工具实现里转调 Pro。
+`session.tools` 用扁平格式：`{"type": "function", "name", "description", "parameters"}`。嵌套在 `function` 下的写法会被忽略，模型不会调工具。
 
-## 技术选型
+## 前台与后台
 
-**后台用 Python，RTC 入房用 C++ 桥接进程。**
+小豆是前台：负责对话和接收请求，不自己干活。Seeduplex 只挂两个工具：
 
-火山 RTC 客户端 SDK 只有 Android、iOS、macOS（C++ / Objective-C）、Windows、Linux、Web、Electron 版本，没有 Python 版。Native SDK 支持自定义音频采集和渲染：`setAudioSourceType` 设为外部源，每 10 ms 调一次 `pushExternalAudioFrame`。后台要把设备音频推进 RTC 房间，再把下行音频拉出来，所以入房这一段必须用 Native SDK。
+| 工具 | 用途 |
+| --- | --- |
+| `handle_request` | 用户提出任何问题或要求时调用，传入补全指代后的原话 |
+| `list_tasks` | 用户问任务进度时调用，返回最近 5 个任务的状态和结果 |
 
-因此 `host/rtc_bridge/` 是一个小 C++ 进程，只做三件事：入房、推上行 PCM、拉下行 PCM。它和 Python 后台之间走本机 Unix socket。其余逻辑都在 Python 里：`StartVoiceChat` 等 OpenAPI 调用、状态机、网关、工具、MCP、路径 B。Python 适合这些工作，因为 WebSocket、音频、MCP SDK 都现成。
+`handle_request` 先用方舟 System One（beta，`POST /api/v1/systemone`，模型 `doubao-seed-2-1-lite-260915`，请求头 `ark-beta-systemone-api: true`）出一道多选一题：`simple`（几秒内能答完）或 `complex`（多步操作、浏览多个网页、写文档）。判定约 0.3–0.9 秒。`simple` 的概率低于 `tasks.route_threshold`（默认 0.7）或判定出错时，按 `complex` 处理。
+
+| 判定 | 处理 | 返回给 Seeduplex |
+| --- | --- | --- |
+| `simple` | 方舟 Chat 模型（`ark.model`，关深度思考）调用一次，带 `skills/` 里的工具。它直接作答，或选工具并抽参数；工具结果不再回给方舟 | `{type: answer, answer}` 或 `{type: data, data}`，Seeduplex 念答案或用口语说出数据要点 |
+| `complex` | 写进任务库，交给执行者 | `{type: task, task_id}`，Seeduplex 告诉用户已记下 |
+
+System One 只做判定，不生成文字，也不抽参数。参数抽取和工具调用都在快答模型里做。
+
+## 后台任务
+
+任务库是 SQLite，默认在 `~/.local/share/xiaodou/tasks.db`（`tasks.data_dir` 可改）。状态：排队中 → 进行中 → 已完成或失败。后台重启时，进行中的任务记为失败。
+
+调度器按 `tasks.max_parallel`（默认 1）取排队的任务，每个任务在 `work/<任务号>/` 下起一个执行者：
+
+```
+claude -p --output-format stream-json --verbose --dangerously-skip-permissions <提示词>
+```
+
+执行者权限全开，用本机 Claude Code 的 MCP 连接（Google Docs、Google Drive）。流式输出写进 `work/<任务号>/stream.jsonl`。最后的 `result` 事件给出结果：提示词要求它最后写不超过 80 字的口语摘要，有链接时另起一行写 `LINK: <链接>`。超过 `tasks.timeout_min`（默认 60）分钟记为失败。`tasks.claude_model` 指定执行者的模型，默认 `sonnet`。
+
+## 结果播报
+
+任务结束后，后台用 `speech_text_buffer.commit` 让 Seeduplex 念一句播报，格式是「你之前让我做的「<请求>」完成了。<摘要>」。
+
+- 任务结束时有会话：等模型说完、用户说完后 1.5 秒再播，最多等 60 秒。
+- 没有会话，或 60 秒内没轮到：留在任务库里，下次会话开始时先播。
+
+播过的任务记为已播，不再重复。
+
+## 打断
+
+打断有两个来源，处理相同：设备立即冲刷播放缓冲，后台丢掉队列里没发出去的下行音频。
+
+- 设备侧判定（本地 VAD 或按键）：设备先 flush，再发 `interrupt`；后台收到后发 `response.cancel`。
+- 云端判定：后台在模型说话时收到 `transcription.started`，向设备发 `interrupt`。
+
+云端下发音频比实时快，一段回复常在几秒内全部到达，设备还要播很久。所以「模型在说话」按设备的预计播完时刻判断：每转发一块音频就累加它的时长，打断时清零。打断后，旧回复（同一 `response_id`）晚到的音频直接丢弃。空闲计时也从预计播完时刻算起。
+
+## 会话结束
+
+无人说话超时由后台判断：`session.idle_timeout_s` 内没有有声的下行音频（峰值低于 `VOICE_PEAK` 算静音），就关闭会话。关闭时先发 `session.close`。
 
 ## 音频格式
 
 | 段 | 格式 |
 | --- | --- |
 | 设备采集、AEC、上行 | PCM int16 小端，单声道，16 kHz，20 ms 一帧（640 字节） |
-| 云端下行 | 24 kHz（Seeduplex 只支持这个输出采样率） |
+| 云端下行 | `pcm_s16le` 24 kHz（Seeduplex 只支持这个采样率） |
 | 后台 → 设备 | 后台连续重采样到 16 kHz 再下发，设备播放和 AEC 参考同为 16 kHz |
 
-重采样必须跨帧连续，不能每帧独立从头转换，否则 AEC 参考音不连续。
+重采样器保留滤波历史和相位，分块处理和整段处理结果一致（`tests/test_resample.py` 验证）。
+
+## 为什么不用 RTC 混合编排
+
+立项方案的主路径是 RTC `StartVoiceChat` 混合编排。没有采用，原因有两条：
+
+- `StartVoiceChat` 的 Seeduplex 配置，文档只写了旧版控制台的 APP ID + Access Token，没写支持新版 API Key（未实测）。
+- 直连 WebSocket 不需要 RTC 房间、C++ 入房进程和 RTC 计费，链路更短。Seeduplex 3.0 自己支持工具调用，前台转交请求、后台判定和执行的分工照样成立。
+
+## 技术选型
+
+后台用 Python，uv 管理。WebSocket、HTTP、音频处理都有现成库，单进程即可。
