@@ -1,18 +1,20 @@
 #include "esp_log.h"
-#include "audio_io.h"
 #include "aec.h"
-#include "wake.h"
-#include "playback.h"
+#include "audio_io.h"
 #include "lan_link.h"
+#include "playback.h"
+#include "session.h"
+#include "wake.h"
 
 static const char *TAG = "xiaodou";
 
 void app_main(void)
 {
     ESP_LOGI(TAG, "boot");
-    audio_io_init();
-    aec_init();
-    playback_init();
-    lan_link_init();
-    wake_init();
+    session_init();
+    ESP_ERROR_CHECK(audio_io_init());
+    ESP_ERROR_CHECK(playback_init());
+    ESP_ERROR_CHECK(aec_init(session_on_audio_frame));
+    ESP_ERROR_CHECK(wake_init(session_on_wake_event));
+    ESP_ERROR_CHECK(lan_link_init(session_link_handlers()));
 }

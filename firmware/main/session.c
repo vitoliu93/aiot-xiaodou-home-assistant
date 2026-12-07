@@ -1,0 +1,187 @@
+#include "session.h"
+
+#include <string.h>
+#include "audio_io.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "playback.h"
+#include "sdkconfig.h"
+
+#define UPLINK_SAMPLES 320
+#define START_TIMEOUT_MS 5000
+
+typedef enum {
+    EV_WORD,
+    EV_CLICK,
+    EV_LONG,
+    EV_SPEECH,
+    EV_LINK_UP,
+    EV_LINK_DOWN,
+    EV_STARTED,
+    EV_END,
+    EV_INTERRUPT,
+} event_t;
+
+typedef enum {
+    STATE_STANDBY,
+    STATE_STARTING,
+    STATE_ACTIVE,
+} state_t;
+
+static const char *TAG = "session";
+
+static QueueHandle_t s_queue;
+static volatile bool s_uplink_on;
+static state_t s_state = STATE_STANDBY;
+
+static int16_t s_frame[UPLINK_SAMPLES];
+static int s_frame_fill;
+#ifdef CONFIG_XIAODOU_LOCAL_VAD_BARGE_IN
+static bool s_prev_speech;
+#endif
+
+static void post(event_t ev)
+{
+    xQueueSend(s_queue, &ev, 0);
+}
+
+void session_on_wake_event(wake_event_t event)
+{
+    post(event == WAKE_EVENT_WORD ? EV_WORD : event == WAKE_EVENT_BUTTON_CLICK ? EV_CLICK : EV_LONG);
+}
+
+void session_on_audio_frame(const aec_frame_t *frame)
+{
+    wake_process(frame);
+
+#ifdef CONFIG_XIAODOU_LOCAL_VAD_BARGE_IN
+    if (frame->speech && !s_prev_speech && s_uplink_on) {
+        post(EV_SPEECH);
+    }
+    s_prev_speech = frame->speech;
+#endif
+
+    if (!s_uplink_on) {
+        s_frame_fill = 0;
+        return;
+    }
+    int offset = 0;
+    while (offset < frame->samples) {
+        int n = UPLINK_SAMPLES - s_frame_fill;
+        if (n > frame->samples - offset) {
+            n = frame->samples - offset;
+        }
+        memcpy(s_frame + s_frame_fill, frame->pcm + offset, n * sizeof(int16_t));
+        s_frame_fill += n;
+        offset += n;
+        if (s_frame_fill == UPLINK_SAMPLES) {
+            lan_link_send_audio(s_frame, sizeof(s_frame));
+            s_frame_fill = 0;
+        }
+    }
+}
+
+static void enter_standby(void)
+{
+    s_state = STATE_STANDBY;
+    s_uplink_on = false;
+}
+
+static void barge_in(void)
+{
+    playback_flush();
+    lan_link_send_interrupt();
+}
+
+static void handle(event_t ev)
+{
+    switch (ev) {
+    case EV_WORD:
+    case EV_CLICK:
+        if (s_state == STATE_STANDBY) {
+            if (lan_link_send_session_start(ev == EV_WORD ? "wake" : "button") == ESP_OK) {
+                s_state = STATE_STARTING;
+            }
+        } else if (s_state == STATE_ACTIVE) {
+            barge_in();
+        }
+        break;
+    case EV_SPEECH:
+        if (s_state == STATE_ACTIVE && playback_active()) {
+            barge_in();
+        }
+        break;
+    case EV_LONG:
+        if (s_state != STATE_STANDBY) {
+            lan_link_send_session_end("user");
+            playback_flush();
+            enter_standby();
+        }
+        break;
+    case EV_STARTED:
+        s_state = STATE_ACTIVE;
+        s_uplink_on = true;
+        break;
+    case EV_END:
+        enter_standby();
+        break;
+    case EV_INTERRUPT:
+        playback_flush();
+        lan_link_send_playback_flushed();
+        break;
+    case EV_LINK_UP:
+        break;
+    case EV_LINK_DOWN:
+        playback_flush();
+        enter_standby();
+        break;
+    }
+}
+
+static void session_task(void *arg)
+{
+    for (;;) {
+        event_t ev;
+        if (xQueueReceive(s_queue, &ev, pdMS_TO_TICKS(START_TIMEOUT_MS)) == pdTRUE) {
+            handle(ev);
+        } else if (s_state == STATE_STARTING) {
+            ESP_LOGW(TAG, "no session.started from the host");
+            enter_standby();
+        }
+    }
+}
+
+static void link_connected(void) { post(EV_LINK_UP); }
+static void link_disconnected(void) { post(EV_LINK_DOWN); }
+static void link_started(void) { post(EV_STARTED); }
+static void link_end(void) { post(EV_END); }
+static void link_interrupt(void)
+{
+    playback_flush();
+    post(EV_INTERRUPT);
+}
+static void link_volume(int level) { audio_io_set_volume(level); }
+static void link_audio(const uint8_t *pcm, size_t len) { playback_push(pcm, len); }
+
+static const lan_link_handlers_t s_handlers = {
+    .on_connected = link_connected,
+    .on_disconnected = link_disconnected,
+    .on_session_started = link_started,
+    .on_session_end = link_end,
+    .on_interrupt = link_interrupt,
+    .on_volume = link_volume,
+    .on_audio = link_audio,
+};
+
+const lan_link_handlers_t *session_link_handlers(void)
+{
+    return &s_handlers;
+}
+
+void session_init(void)
+{
+    s_queue = xQueueCreate(16, sizeof(event_t));
+    xTaskCreate(session_task, "session", 4096, NULL, 5, NULL);
+}

@@ -1,6 +1,19 @@
 #pragma once
 
-/* 播放缓冲；打断时 playback_flush() 立即清空并停止出声。 */
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "esp_err.h"
 
-void playback_init(void);
+/* Jitter buffer between the network and the speaker. Input is 16 kHz mono int16 little endian. */
+
+esp_err_t playback_init(void);
+
+/* Queues PCM bytes. A trailing odd byte is kept for the next call. Drops data when the buffer is full. */
+void playback_push(const uint8_t *pcm, size_t len);
+
+/* Drops queued audio and silences the speaker at once. */
 void playback_flush(void);
+
+/* True while audio is queued or playing. */
+bool playback_active(void);

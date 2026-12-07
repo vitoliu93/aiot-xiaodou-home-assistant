@@ -1,0 +1,52 @@
+menu "Xiaodou"
+
+    config XIAODOU_WIFI_SSID
+        string "Wi-Fi SSID"
+        default ""
+
+    config XIAODOU_WIFI_PASSWORD
+        string "Wi-Fi password"
+        default ""
+
+    config XIAODOU_HOST
+        string "Host name or IPv4 address of the host service"
+        default "xiaodou-host.local"
+        help
+            A name ending in .local is resolved with mDNS.
+
+    config XIAODOU_PORT
+        int "Host WebSocket port"
+        default 8765
+
+    config XIAODOU_AFE_INPUT_FORMAT
+        string "AFE input channel format"
+        default "RMNM"
+        help
+            One letter per ES7210 TDM slot: M microphone, R playback reference, N unused.
+            Must have four letters.
+
+    config XIAODOU_MIC_GAIN_DB
+        int "Microphone gain (dB)"
+        default 30
+        range 0 37
+
+    config XIAODOU_DEFAULT_VOLUME
+        int "Default speaker volume (0-100)"
+        default 70
+        range 0 100
+
+    config XIAODOU_PLAYBACK_BUFFER_MS
+        int "Playback ring buffer size (ms)"
+        default 1000
+
+    config XIAODOU_PLAYBACK_PREBUFFER_MS
+        int "Audio to buffer before playback starts (ms)"
+        default 150
+
+    config XIAODOU_LOCAL_VAD_BARGE_IN
+        bool "Interrupt playback when the local VAD hears speech"
+        default n
+        help
+            Only useful when AEC removes the speaker sound well. The button always interrupts.
+
+endmenu
