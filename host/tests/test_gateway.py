@@ -155,3 +155,43 @@ async def test_pending_results_announced_on_session_start(gateway, tmp_path):
         await ws.send(json.dumps({"type": "session.end", "reason": "user"}))
         await asyncio.sleep(0.1)
         assert desk.sessions == set()
+
+
+async def recv_audio(ws, until_s):
+    frames, times = [], []
+    loop = asyncio.get_running_loop()
+    end = loop.time() + until_s
+    while loop.time() < end:
+        try:
+            f = await asyncio.wait_for(ws.recv(), max(0.01, end - loop.time()))
+        except asyncio.TimeoutError:
+            break
+        if isinstance(f, bytes):
+            frames.append(f)
+            times.append(loop.time())
+    return frames, times
+
+
+async def test_downlink_paced_at_playback_speed(gateway):
+    url, _ = await gateway()
+    async with websockets.connect(url) as ws:
+        await ws.send(json.dumps({"type": "session.start", "trigger": "button"}))
+        assert (await recv_json(ws))["type"] == "session.started"
+        reply = (b"\x10\x27" * 16000) + bytes(100)  # 1 s of loud audio plus a short tail, arriving at once
+        await ws.send(reply)
+        frames, times = await recv_audio(ws, 1.5)
+        assert b"".join(frames) == reply
+        assert all(len(f) == FRAME_BYTES for f in frames[:-1]) and len(frames[-1]) == 100
+        assert times[-1] - times[0] >= 0.7  # 1 s of audio, at most 0.2 s ahead
+
+
+async def test_interrupt_drops_queued_downlink(gateway):
+    url, _ = await gateway()
+    async with websockets.connect(url) as ws:
+        await ws.send(json.dumps({"type": "session.start", "trigger": "button"}))
+        assert (await recv_json(ws))["type"] == "session.started"
+        await ws.send(b"\x10\x27" * 32000)  # 2 s
+        before, _ = await recv_audio(ws, 0.3)
+        await ws.send(json.dumps({"type": "interrupt"}))
+        after, _ = await recv_audio(ws, 0.5)
+        assert len(before) >= 10 and len(after) <= 3

@@ -13,6 +13,8 @@ from .state import Event, SessionMachine, State
 
 log = logging.getLogger(__name__)
 
+DOWNLINK_LEAD_S = 0.2  # how far downlink audio may run ahead of device playback
+DOWNLINK_TAIL_WAIT_S = 0.06  # a short last frame goes out after this long without more audio
 VOICE_PEAK = 500  # int16 peak; frames below this count as silence for the idle timer
 
 
@@ -31,6 +33,8 @@ class DeviceSession:
         self.last_activity = 0.0  # end of the last voiced audio, in device playback time
         self.play_until = 0.0
         self._tasks: list[asyncio.Task] = []
+        self.downlink = bytearray()  # cloud audio waiting to be paced out to the device
+        self.downlink_ready = asyncio.Event()
         self.desk = desk  # tasks.FrontDesk: announces finished tasks
 
     @property
@@ -47,7 +51,7 @@ class DeviceSession:
             await self._end("user", notify=False)
         elif t == "interrupt" and self.state is State.ACTIVE and self.cloud:
             log.info("interrupt from device")
-            self.play_until = time.monotonic()
+            self._flush_downlink()
             await self.cloud.interrupt()
 
     async def on_audio(self, pcm: bytes) -> None:
@@ -64,7 +68,9 @@ class DeviceSession:
             await self._end("error", notify=True)
             return
         self.last_activity = self.play_until = time.monotonic()
-        self._tasks = [asyncio.create_task(self._pump_down()), asyncio.create_task(self._watch_idle())]
+        self.downlink.clear()
+        self._tasks = [asyncio.create_task(self._pump_down()), asyncio.create_task(self._pace_down()),
+                       asyncio.create_task(self._watch_idle())]
         await self.ws.send(protocol.encode("session.started", session_id=uuid.uuid4().hex))
         log.info("session started")
         if self.desk:
@@ -77,17 +83,40 @@ class DeviceSession:
             if isinstance(item, CloudEvent):
                 if item.kind == "interrupted":
                     log.info("interrupt from cloud (user barged in)")
-                    self.play_until = time.monotonic()
+                    self._flush_downlink()
                     await self.ws.send(protocol.encode("interrupt"))
                 elif item.kind == "closed" and self.state is State.ACTIVE:
                     asyncio.create_task(self._end("error", notify=True))
                     return
                 continue
+            self.downlink.extend(item)
+            self.downlink_ready.set()
+
+    def _flush_downlink(self) -> None:
+        self.downlink.clear()
+        self.play_until = time.monotonic()
+
+    async def _pace_down(self) -> None:
+        """Send downlink audio at playback speed, at most DOWNLINK_LEAD_S ahead of the device's playback."""
+        while True:
+            if len(self.downlink) < protocol.FRAME_BYTES:
+                self.downlink_ready.clear()
+                try:
+                    await asyncio.wait_for(self.downlink_ready.wait(), DOWNLINK_TAIL_WAIT_S if self.downlink else None)
+                    continue
+                except asyncio.TimeoutError:
+                    pass  # end of a reply: send the short tail
+            ahead = self.play_until - time.monotonic()
+            if ahead > DOWNLINK_LEAD_S:
+                await asyncio.sleep(ahead - DOWNLINK_LEAD_S)
+                continue
+            frame = bytes(self.downlink[: protocol.FRAME_BYTES])
+            del self.downlink[: len(frame)]
             now = time.monotonic()
-            self.play_until = max(now, self.play_until) + len(item) / 32000
-            if is_voiced(item):
+            self.play_until = max(now, self.play_until) + len(frame) / 32000
+            if is_voiced(frame):
                 self.last_activity = self.play_until
-            await self.ws.send(item)
+            await self.ws.send(frame)
 
     async def _watch_idle(self) -> None:
         while self.state is State.ACTIVE:
