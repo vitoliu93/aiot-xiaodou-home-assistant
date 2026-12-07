@@ -24,3 +24,7 @@ idf.py -p <串口> flash monitor
 ```
 
 后台主机名默认 `xiaodou-host.local`。填 Mac 的本地主机名（系统设置 → 通用 → 共享），或直接填 IPv4 地址。Wi-Fi 凭证只存在本机的 `sdkconfig`，该文件已被忽略，不要提交。
+
+## 唤醒词
+
+POC 用乐鑫现成模型「你好小智」（`wn9s_nihaoxiaozhi`）。「小豆小豆」要定制唤醒模型，POC 不做。
