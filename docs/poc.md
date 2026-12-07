@@ -16,7 +16,7 @@ AEC 不能砍。全双工时扬声器在播模型自己的声音，麦克风会�
 2. **后台骨架。** 配置加载、会话状态机、天气 skill。天气先用文本调用跑通。
 3. **打通 Seeduplex 会话。** 后台直连 Seeduplex WebSocket，挂前台工具 `handle_request` 和 `list_tasks`。先用 `host/tools/converse_file.py`（合成语音）验证，再用 `host/tools/sim_device.py` 和电脑耳麦验证：能听能说，能查天气并念出来。外放时用耳机避免回声。
 4. **设备音频闭环。** ESP32-S3 上实现采集、播放、局域网 WebSocket、AEC（FD 模式 + 播放参考）、播放缓冲 flush。
-5. **开门方式。** 先按键或现成 WakeNet。必须用「小豆小豆」时再上 MultiNet，拼音 `xiao dou xiao dou`，接受更高误唤。
+5. **开门方式。** BOOT 键或现成 WakeNet「你好小智」。「小豆小豆」要定制唤醒模型，POC 不做。
 6. **打断联调。** 模型说话时插话，播放立刻停，模型转向新问题，没有自己和自己对话。
 7. **验收，停止加功能。**
 
