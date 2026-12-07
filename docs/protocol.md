@@ -17,7 +17,7 @@
 
 | type | 方向 | 字段 | 含义 |
 | --- | --- | --- | --- |
-| `hello` | 设备 → 后台 | `device_id`、`fw_version` | 连上后第一条消息 |
+| `hello` | 设备 → 后台 | `device_id`、`fw_version`、`reset_reason` | 连上后第一条消息。`reset_reason` 是 `esp_reset_reason()` 的名字，如 `poweron`、`panic`、`brownout` |
 | `session.start` | 设备 → 后台 | `trigger`：`button` / `wake` | 唤醒或按键开门，请求开会话 |
 | `session.started` | 后台 → 设备 | `session_id` | 云端会话已建立，设备开始上送音频 |
 | `session.end` | 双向 | `reason`：`user` / `idle` / `error` | 结束会话，设备停止上送并回到待机 |
@@ -26,6 +26,25 @@
 | `volume` | 后台 → 设备 | `level`：0–100 | 调音量 |
 | `ping` / `pong` | 双向 | `ts` | 心跳，每 5 秒一次，15 秒无响应视为断线 |
 | `error` | 双向 | `code`、`message` | 错误通知 |
+| `telemetry` | 设备 → 后台 | 见下文 | 设备状态。连接期间每 10 秒一次，会话结束时补发一次 |
+
+## 设备遥测
+
+`telemetry` 的字段。计数类字段从开机累计，后台自己算差值。设备拿不到的字段省略，后台忽略不认识的字段。
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `uptime_s` | int | 开机秒数 |
+| `rssi_dbm` | int | Wi-Fi 信号强度 |
+| `free_heap` / `min_free_heap` | int | 内部 RAM 当前空闲 / 开机以来最低，字节 |
+| `free_psram` | int | PSRAM 当前空闲，字节 |
+| `wake_count` | int | 唤醒词触发次数 |
+| `button_count` | int | 按键开会话次数 |
+| `playback_underruns` | int | 播放缓冲欠载次数（会话中播空） |
+| `playback_overflows` | int | 播放缓冲溢出、丢弃下行音频的次数 |
+| `playback_buffer_ms` | int | 当前播放缓冲里的音频时长 |
+| `uplink_dropped_frames` | int | 上行帧因发送阻塞被丢弃的次数 |
+| `ws_reconnects` | int | WebSocket 重连次数 |
 
 ## 规则
 

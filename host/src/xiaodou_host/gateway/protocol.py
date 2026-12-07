@@ -7,7 +7,7 @@ SAMPLE_RATE = 16000
 FRAME_MS = 20
 FRAME_BYTES = SAMPLE_RATE * FRAME_MS // 1000 * 2
 
-DEVICE_TYPES = {"hello", "session.start", "session.end", "interrupt", "playback.flushed", "ping", "pong", "error"}
+DEVICE_TYPES = {"hello", "session.start", "session.end", "interrupt", "playback.flushed", "ping", "pong", "error", "telemetry"}
 
 
 def encode(type_: str, **fields: Any) -> str:
