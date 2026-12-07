@@ -1,5 +1,31 @@
 #pragma once
 
-/* 到本机后台的 WebSocket 客户端，协议见 docs/protocol.md。 */
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "esp_err.h"
 
-void lan_link_init(void);
+/* Wi-Fi station and WebSocket client to the host service. Protocol: docs/protocol.md.
+ * Handlers run in the WebSocket task and must return quickly. */
+
+typedef struct {
+    void (*on_connected)(void);
+    void (*on_disconnected)(void);
+    void (*on_session_started)(void);
+    void (*on_session_end)(void);
+    void (*on_interrupt)(void);
+    void (*on_volume)(int level);
+    void (*on_audio)(const uint8_t *pcm, size_t len);
+} lan_link_handlers_t;
+
+esp_err_t lan_link_init(const lan_link_handlers_t *handlers);
+
+bool lan_link_connected(void);
+
+esp_err_t lan_link_send_session_start(const char *trigger);
+esp_err_t lan_link_send_session_end(const char *reason);
+esp_err_t lan_link_send_interrupt(void);
+esp_err_t lan_link_send_playback_flushed(void);
+
+/* One upstream audio frame: PCM int16 little endian, mono, 16 kHz. */
+esp_err_t lan_link_send_audio(const int16_t *pcm, size_t bytes);
