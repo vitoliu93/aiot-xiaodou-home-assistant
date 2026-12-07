@@ -1,0 +1,29 @@
+# 本机配置与密钥
+config/xiaodou.yaml
+.env
+*.local.yaml
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# C/C++
+build/
+host/rtc_bridge/third_party/
+
+# ESP-IDF
+firmware/build/
+firmware/sdkconfig
+firmware/sdkconfig.old
+firmware/managed_components/
+firmware/dependencies.lock
+
+# 录音与日志
+recordings/
+logs/
+*.wav
+
+.DS_Store

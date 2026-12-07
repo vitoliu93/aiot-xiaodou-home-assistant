@@ -1,0 +1,35 @@
+# 复制为 config/xiaodou.yaml 后填写。该文件已被 .gitignore 忽略，建议 chmod 600。
+
+gateway:
+  host: 0.0.0.0
+  port: 8765
+
+session:
+  idle_timeout_s: 30
+
+cloud:
+  path: rtc            # rtc（主路径）或 realtime（备选）
+
+volcengine:
+  access_key_id: ""
+  secret_access_key: ""
+  region: cn-north-1
+
+rtc:
+  app_id: ""
+  app_key: ""
+  room_id_prefix: xiaodou
+  bridge_socket: /tmp/xiaodou-rtc-bridge.sock
+
+seeduplex:
+  app_id: ""
+  access_token: ""
+  voice: ""
+
+ark:
+  api_key: ""
+  model: doubao-seed-2-1-pro-260915
+
+weather:
+  provider: ""
+  api_key: ""

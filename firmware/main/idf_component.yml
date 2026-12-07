@@ -1,0 +1,3 @@
+dependencies:
+  espressif/esp-sr: "*"
+  espressif/esp_websocket_client: "*"
