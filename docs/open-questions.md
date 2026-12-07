@@ -11,3 +11,8 @@
 | 天气工具结果的大小 | `skills/weather.py` | 当前约 150 字节，Seeduplex 的上下文上限 64K tokens，暂不受限 |
 | 设备停麦时的保活 | `cloud/realtime` | 已实现 `mute()`（`input_audio_mute.commit` / `unmute`），设备何时停麦还没定 |
 | POC 开发板引脚 | `firmware/` | 按 ESP32-S3-BOX-3 填 `audio_io` 和 `sdkconfig.defaults` |
+| ES7210 的 TDM 槽顺序 | `firmware/components/audio_io`、`aec` | AFE 输入格式按 `RMNM` 写，没有出处。上板看参考通道在哪个槽，错了改 `CONFIG_XIAODOU_AFE_INPUT_FORMAT` |
+| `AFE_TYPE_FD` 能否带 WakeNet | `firmware/components/aec`、`wake` | esp-sr 2.6.2 有 `AFE_TYPE_FD`（全双工）和 `AEC_MODE_FD_LOW_COST`，文档没说能否同时开唤醒。不能的话，唤醒和全双工 AEC 要分开跑 |
+| AEC 实际效果和打断静音延迟 | `firmware/` | MIC3 回采是否就是喇叭输出、延迟是否在滤波器范围内；`playback_flush()` 用 codec 静音盖住 DMA 残留，看有没有爆音 |
+| I2S 32 位立体声 + TDM | `firmware/components/audio_io` | 麦克风和喇叭共用 16 kHz 32 位立体声格式，ES8311 在 32 位字长下能否正常出声 |
+| 唤醒词 | `firmware/components/wake` | 当前用现成模型「你好小智」（`wn9s_nihaoxiaozhi`）。「小豆小豆」需要定制唤醒模型或用 MultiNet 命令词，没做 |
