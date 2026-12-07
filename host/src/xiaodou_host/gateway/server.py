@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from collections.abc import Callable
+from pathlib import Path
 
 import websockets
 
@@ -12,9 +13,10 @@ from . import protocol
 log = logging.getLogger(__name__)
 
 
-def make_handler(cloud_factory: Callable[[], CloudSession], idle_timeout_s: float, desk=None):
+def make_handler(cloud_factory: Callable[[], CloudSession], idle_timeout_s: float, desk=None,
+                 audio_root: Path | None = None):
     async def handle(ws) -> None:
-        session = DeviceSession(ws, cloud_factory, idle_timeout_s, desk)
+        session = DeviceSession(ws, cloud_factory, idle_timeout_s, desk, audio_root)
         try:
             async for frame in ws:
                 if isinstance(frame, bytes):
@@ -34,9 +36,9 @@ def make_handler(cloud_factory: Callable[[], CloudSession], idle_timeout_s: floa
     return handle
 
 
-async def serve(config: Config, ready: asyncio.Event | None = None, desk=None) -> None:
+async def serve(config: Config, ready: asyncio.Event | None = None, desk=None, audio_root: Path | None = None) -> None:
     tools = desk.tools() if desk else None
-    handler = make_handler(lambda: create_session(config, tools), config.session.idle_timeout_s, desk)
+    handler = make_handler(lambda: create_session(config, tools), config.session.idle_timeout_s, desk, audio_root)
     async with websockets.serve(handler, config.gateway.host, config.gateway.port):
         log.info("gateway on ws://%s:%d/device", config.gateway.host, config.gateway.port)
         if ready:

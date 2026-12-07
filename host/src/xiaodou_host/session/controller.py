@@ -6,9 +6,12 @@ import logging
 import time
 import uuid
 from collections.abc import Callable
+from pathlib import Path
 
 from ..cloud import CloudEvent, CloudSession
 from ..gateway import protocol
+from ..telemetry import current_session, emit
+from ..telemetry.recorder import SessionRecorder
 from .state import Event, SessionMachine, State
 
 log = logging.getLogger(__name__)
@@ -24,7 +27,8 @@ def is_voiced(pcm: bytes) -> bool:
 
 
 class DeviceSession:
-    def __init__(self, ws, cloud_factory: Callable[[], CloudSession], idle_timeout_s: float, desk=None) -> None:
+    def __init__(self, ws, cloud_factory: Callable[[], CloudSession], idle_timeout_s: float, desk=None,
+                 audio_root: Path | None = None) -> None:
         self.ws = ws
         self.cloud_factory = cloud_factory
         self.idle_timeout_s = idle_timeout_s
@@ -36,6 +40,11 @@ class DeviceSession:
         self.downlink = bytearray()  # cloud audio waiting to be paced out to the device
         self.downlink_ready = asyncio.Event()
         self.desk = desk  # tasks.FrontDesk: announces finished tasks
+        self.audio_root = audio_root  # None: do not record
+        self.recorder: SessionRecorder | None = None
+        self.session_id: str | None = None
+        self.started_at = 0.0
+        self.device: dict = {}
 
     @property
     def state(self) -> State:
@@ -45,37 +54,61 @@ class DeviceSession:
         t = msg["type"]
         if t == "ping":
             await self.ws.send(protocol.encode("pong", ts=msg.get("ts")))
+        elif t == "hello":
+            self.device = {k: msg.get(k) for k in ("device_id", "fw_version") if msg.get(k)}
+            emit("device.hello", **{k: v for k, v in msg.items() if k != "type"})
+        elif t == "telemetry":
+            sid = self.session_id if self.state is State.ACTIVE else None
+            emit("device.telemetry", session_id=sid, device_id=self.device.get("device_id"),
+                 **{k: v for k, v in msg.items() if k not in ("type", "device_id")})
         elif t == "session.start" and self.state is State.IDLE:
-            await self._start()
+            await self._start(msg.get("trigger"))
         elif t == "session.end" and self.state is State.ACTIVE:
             await self._end("user", notify=False)
         elif t == "interrupt" and self.state is State.ACTIVE and self.cloud:
             log.info("interrupt from device")
+            emit("interrupt", session_id=self.session_id, source="device")
             self._flush_downlink()
             await self.cloud.interrupt()
 
     async def on_audio(self, pcm: bytes) -> None:
         if self.state is State.ACTIVE and self.cloud:
+            if self.recorder:
+                self.recorder.up.write(pcm)
             await self.cloud.send_audio(pcm)
 
-    async def _start(self) -> None:
+    async def _start(self, trigger: str | None = None) -> None:
         self.machine.fire(Event.START)
-        self.cloud = self.cloud_factory()
+        self.session_id = uuid.uuid4().hex
+        self.started_at = time.monotonic()
+        if self.audio_root:
+            try:
+                self.recorder = SessionRecorder(self.audio_root, self.session_id)
+            except Exception:
+                log.exception("recorder failed; session goes on without audio")
+        emit("session.start", session_id=self.session_id, trigger=trigger, **self.device,
+             audio_dir=str(self.recorder.dir) if self.recorder else None)
+        token = current_session.set(self.session_id)  # tasks created below inherit it
         try:
-            await self.cloud.start()
-        except Exception:
-            log.exception("cloud start failed")
-            await self._end("error", notify=True)
-            return
-        self.last_activity = self.play_until = time.monotonic()
-        self.downlink.clear()
-        self._tasks = [asyncio.create_task(self._pump_down()), asyncio.create_task(self._pace_down()),
-                       asyncio.create_task(self._watch_idle())]
-        await self.ws.send(protocol.encode("session.started", session_id=uuid.uuid4().hex))
-        log.info("session started")
-        if self.desk:
-            self.desk.sessions.add(self)
-            self._tasks.append(asyncio.create_task(self.desk.announce_pending(self)))
+            self.cloud = self.cloud_factory()
+            try:
+                await self.cloud.start()
+            except Exception as e:
+                log.exception("cloud start failed")
+                emit("cloud.error", session_id=self.session_id, error=f"start: {type(e).__name__}: {e}")
+                await self._end("error", notify=True)
+                return
+            self.last_activity = self.play_until = time.monotonic()
+            self.downlink.clear()
+            self._tasks = [asyncio.create_task(self._pump_down()), asyncio.create_task(self._pace_down()),
+                           asyncio.create_task(self._watch_idle())]
+            await self.ws.send(protocol.encode("session.started", session_id=self.session_id))
+            log.info("session started")
+            if self.desk:
+                self.desk.sessions.add(self)
+                self._tasks.append(asyncio.create_task(self.desk.announce_pending(self)))
+        finally:
+            current_session.reset(token)
 
     async def _pump_down(self) -> None:
         assert self.cloud
@@ -83,6 +116,7 @@ class DeviceSession:
             if isinstance(item, CloudEvent):
                 if item.kind == "interrupted":
                     log.info("interrupt from cloud (user barged in)")
+                    emit("interrupt", session_id=self.session_id, source="cloud")
                     self._flush_downlink()
                     await self.ws.send(protocol.encode("interrupt"))
                 elif item.kind == "closed" and self.state is State.ACTIVE:
@@ -113,7 +147,10 @@ class DeviceSession:
             frame = bytes(self.downlink[: protocol.FRAME_BYTES])
             del self.downlink[: len(frame)]
             now = time.monotonic()
-            self.play_until = max(now, self.play_until) + len(frame) / 32000
+            starts = max(now, self.play_until)
+            self.play_until = starts + len(frame) / 32000
+            if self.recorder:
+                self.recorder.down.write(frame, at=starts)
             if is_voiced(frame):
                 self.last_activity = self.play_until
             await self.ws.send(frame)
@@ -144,6 +181,10 @@ class DeviceSession:
                 log.exception("cloud close failed")
             self.cloud = None
         log.info("session ended: %s", reason)
+        emit("session.end", session_id=self.session_id, reason=reason, duration_s=time.monotonic() - self.started_at)
+        if self.recorder:
+            self.recorder.close()
+            self.recorder = None
         if notify:
             try:
                 await self.ws.send(protocol.encode("session.end", reason=reason))

@@ -1,5 +1,3 @@
-import logging
-
 from ..config import Config
 from ..skills import Skill
 from .base import CloudEvent, CloudSession
@@ -17,7 +15,6 @@ def create_session(config: Config, tools: dict[str, Skill] | None = None) -> Clo
         api_key=config.credentials["speech"]["api_key"],
         voice=s.get("voice", ""),
         instructions=s.get("instructions", ""),
-        on_text=lambda kind, text: logging.getLogger("xiaodou.dialog").info("%s: %s", kind, text),
         tools=tools,
     )
 

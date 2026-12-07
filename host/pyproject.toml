@@ -15,6 +15,7 @@ sim = ["sounddevice>=0.5", "numpy>=2"]
 
 [project.scripts]
 xiaodou-host = "xiaodou_host.__main__:main"
+xiaodou-logs = "xiaodou_host.telemetry.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=8", "pytest-asyncio>=0.24"]

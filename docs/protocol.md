@@ -17,7 +17,7 @@
 
 | type | 方向 | 字段 | 含义 |
 | --- | --- | --- | --- |
-| `hello` | 设备 → 后台 | `device_id`、`fw_version`、`reset_reason` | 连上后第一条消息。`reset_reason` 是 `esp_reset_reason()` 的名字，如 `poweron`、`panic`、`brownout` |
+| `hello` | 设备 → 后台 | `device_id`、`fw_version`、`reset_reason` | 连上后第一条消息。`reset_reason` 是 `esp_reset_reason()` 的名字，如 `poweron`、`ext`、`sw`、`panic`、`brownout` |
 | `session.start` | 设备 → 后台 | `trigger`：`button` / `wake` | 唤醒或按键开门，请求开会话 |
 | `session.started` | 后台 → 设备 | `session_id` | 云端会话已建立，设备开始上送音频 |
 | `session.end` | 双向 | `reason`：`user` / `idle` / `error` | 结束会话，设备停止上送并回到待机 |
@@ -40,7 +40,7 @@
 | `free_psram` | int | PSRAM 当前空闲，字节 |
 | `wake_count` | int | 唤醒词触发次数 |
 | `button_count` | int | 按键开会话次数 |
-| `playback_underruns` | int | 播放缓冲欠载次数（会话中播空） |
+| `playback_underruns` | int | 播放缓冲欠载次数：播空后 500 ms 内又来了下行音频，说明是回复中途断流，不是一段回复正常播完 |
 | `playback_overflows` | int | 播放缓冲溢出、丢弃下行音频的次数 |
 | `playback_buffer_ms` | int | 当前播放缓冲里的音频时长 |
 | `uplink_dropped_frames` | int | 上行帧因发送阻塞被丢弃的次数 |

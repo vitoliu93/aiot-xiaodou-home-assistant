@@ -21,8 +21,13 @@ ark:
   model: deepseek-v4-1-flash-economy-261017
   reasoning_effort: none   # 语音对话关掉深度思考，降低时延
 
+data_dir: ~/.local/share/xiaodou   # 任务库、执行者工作目录、事件库 telemetry.db、会话录音
+
+telemetry:
+  record_audio: true       # 每次会话录 up.wav（设备上送）和 down.wav（下发播放）
+  retention_days: 30       # 录音保留天数
+
 tasks:
-  data_dir: ~/.local/share/xiaodou   # 任务库 tasks.db 和执行者工作目录 work/
   route_threshold: 0.7     # System One 判为 simple 的概率低于它时，按复杂任务处理
   max_parallel: 1          # 同时运行的执行者数
   timeout_min: 60          # 单个任务的时限

@@ -6,6 +6,7 @@ import time
 from typing import Any
 
 from ..skills.registry import Skill
+from ..telemetry import emit
 from . import quick, router
 from .runner import Runner
 from .store import Task, TaskStore
@@ -39,19 +40,30 @@ class FrontDesk:
 
     async def handle_request(self, request: str) -> dict[str, Any]:
         t0 = time.monotonic()
+        usage: dict = {}
         try:
-            route, conf = await router.classify(request, self.ark_key, self.threshold)
+            route, conf, usage = await router.classify(request, self.ark_key, self.threshold)
         except Exception as e:
             log.warning("router failed, treating as complex: %s", e)
             route, conf = "complex", 0.0
-        log.info("route %s (%.2f, %.2fs): %s", route, conf, time.monotonic() - t0, request)
+        emit("route", request=request, route=route, confidence=conf, ms=(time.monotonic() - t0) * 1000)
+        if usage:
+            emit("usage", source="router", input_tokens=usage.get("input_tokens"), output_tokens=usage.get("output_tokens"),
+                 total_tokens=(usage.get("input_tokens") or 0) + (usage.get("output_tokens") or 0))
         if route == "simple":
+            t1 = time.monotonic()
             result = await quick.answer(request, self.ark_key, self.model, self.reasoning_effort)
-            log.info("quick %.2fs", time.monotonic() - t0)
-            if "data" in result:
+            kind = "data" if "data" in result else "answer"
+            emit("quick", type=kind, ms=(time.monotonic() - t1) * 1000, tools=result.get("tools", []))
+            u = result.get("usage") or {}
+            if u:
+                emit("usage", source="quick", input_tokens=u.get("prompt_tokens"), output_tokens=u.get("completion_tokens"),
+                     total_tokens=u.get("total_tokens"))
+            if kind == "data":
                 return {"type": "data", "data": result["data"]}
             return {"type": "answer", "answer": result["answer"]}
         task = self.runner.submit(request)
+        emit("task.submitted", task_id=task.id, request=request)
         return {"type": "task", "task_id": task.id, "message": "已记下，交给后台去做，做完会告诉用户。请用一句话告诉用户任务已记下。"}
 
     async def list_tasks(self) -> dict[str, Any]:

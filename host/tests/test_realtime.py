@@ -244,6 +244,28 @@ async def test_announce_gives_up(duplex):
     await s.close()
 
 
+async def test_realtime_emits_events(duplex, tmp_path):
+    from xiaodou_host import telemetry
+    from xiaodou_host.telemetry.store import TelemetryStore
+    store = TelemetryStore(tmp_path / "t.db")
+    telemetry.set_sink(store)
+    try:
+        fake, url = duplex
+        token = telemetry.current_session.set("dev1")
+        s = RealtimeSession("key", endpoint=url)
+        telemetry.current_session.reset(token)
+        await s.start()
+        await s._handle({"type": "conversation.item.input_audio_transcription.completed", "transcript": "你好"})
+        await s._handle({"type": "response.output_audio.started", "response_id": "r1"})
+        await s._handle({"type": "response.done", "response": {"usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}}})
+        await s.close()
+        evs = [(e.session_id, e.kind) for e in store.events()]
+        assert evs[:4] == [("dev1", "cloud.session"), ("dev1", "user.text"), ("dev1", "assistant.audio_start"), ("dev1", "usage")]
+        assert store.events()[3].data["total_tokens"] == 15
+    finally:
+        telemetry.set_sink(None)
+
+
 async def test_start_failure(duplex):
     fake, url = duplex
 

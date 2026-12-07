@@ -16,7 +16,7 @@ SYSTEM = "你是家用语音助手的后台。需要实时数据时调用工具�
 
 async def answer(request: str, api_key: str, model: str, reasoning_effort: str = "none",
                  client: httpx.AsyncClient | None = None) -> dict[str, Any]:
-    """Returns {"answer": text} or {"data": [tool results]}."""
+    """Returns {"answer": text} or {"data": [tool results]}, plus "usage"."""
     messages = [
         {"role": "system", "content": f"{SYSTEM}\n现在是 {today()}。"},
         {"role": "user", "content": request},
@@ -29,12 +29,14 @@ async def answer(request: str, api_key: str, model: str, reasoning_effort: str =
     try:
         r = await client.post(ARK_URL, json=body, headers={"Authorization": f"Bearer {api_key}"})
         r.raise_for_status()
-        msg = r.json()["choices"][0]["message"]
+        body = r.json()
+        usage = body.get("usage") or {}
+        msg = body["choices"][0]["message"]
         calls = msg.get("tool_calls") or []
         if not calls:
-            return {"answer": msg.get("content") or ""}
+            return {"answer": msg.get("content") or "", "usage": usage}
         results = [await call(tc["function"]["name"], tc["function"].get("arguments") or "{}") for tc in calls]
-        return {"data": results}
+        return {"data": results, "tools": [tc["function"]["name"] for tc in calls], "usage": usage}
     finally:
         if own:
             await client.aclose()

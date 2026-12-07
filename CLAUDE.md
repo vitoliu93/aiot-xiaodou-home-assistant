@@ -22,6 +22,7 @@ uv run --extra sim python tools/sim_device.py          # 用电脑耳麦模拟�
 uv run python tools/sim_device.py --silent             # 不开音频设备，只验证连通
 uv run python tools/verify_cloud.py                    # 用最便宜的调用检查方舟和 Seeduplex 凭证
 uv run python tools/converse_file.py "北京今天天气怎么样" -v   # 合成语音和真实云端对话一轮（会产生少量费用）；--barge 测打断
+uv run xiaodou-logs                                    # 最近会话；show <会话号> 看时间线和录音；stats 看每天时延、费用、设备计数
 ```
 
 固件（需要 ESP-IDF v5.x，在 `firmware/` 下）：`idf.py set-target esp32s3 && idf.py build`。
@@ -41,6 +42,8 @@ uv run python tools/converse_file.py "北京今天天气怎么样" -v   # 合成
 - 关会话先发 `session.close`，等 `session.closed` 再断开。
 
 **工具以纯函数为中心。** `skills/` 里每个工具注册到 `REGISTRY`（名称、描述、JSON Schema 参数、async 函数），统一经 `skills.call(name, arguments_json)` 调用，异常转成 `{"error": ...}` 回给模型。工具结果要短，会被模型念出来。新增 skill 用同一种注册方式，不另做框架。skill 只给快答模型（`tasks/quick.py`）用；Seeduplex 只挂 `tasks/frontdesk.py` 的 `handle_request` 和 `list_tasks`。
+
+**会话日志与遥测。** 各模块用 `telemetry.emit(kind, **data)` 写结构化事件到 `<data_dir>/telemetry.db`，会话录音在 `<data_dir>/sessions/`，见 `docs/architecture.md`「会话日志与遥测」。新增功能要同时加事件，否则线上看不到它的表现。
 
 **局域网协议只写在 `docs/protocol.md`。** 后台 `gateway/protocol.py` 和固件 `lan_link` 都按它实现，改协议先改文档，再同步两端和 `tests/test_protocol.py`。
 

@@ -40,9 +40,10 @@ async def test_router_parses_system_one():
         seen["headers"] = dict(req.headers)
         seen["body"] = json.loads(req.content)
         return httpx.Response(200, json={"answers": {"route": {"type": "choice", "choice": "simple",
-                                         "probabilities": {"simple": 0.9, "complex": 0.1}, "confidence": 0.9}}})
+                                         "probabilities": {"simple": 0.9, "complex": 0.1}, "confidence": 0.9}},
+                                         "usage": {"input_tokens": 345, "output_tokens": 0}})
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
-        assert await router.classify("天气", "k", client=c) == ("simple", 0.9)
+        assert await router.classify("天气", "k", client=c) == ("simple", 0.9, {"input_tokens": 345, "output_tokens": 0})
     assert seen["headers"]["ark-beta-systemone-api"] == "true"
     assert seen["body"]["questions"]["route"]["type"] == "choice" and seen["body"]["state"] == "天气"
 
@@ -51,7 +52,7 @@ async def test_router_low_confidence_goes_complex():
     def handler(req):
         return httpx.Response(200, json={"answers": {"route": {"probabilities": {"simple": 0.6, "complex": 0.4}}}})
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
-        route, conf = await router.classify("x", "k", client=c)
+        route, conf, _ = await router.classify("x", "k", client=c)
     assert route == "complex" and conf == pytest.approx(0.4)
 
 
@@ -67,7 +68,7 @@ async def test_quick_returns_tool_data_without_second_call(monkeypatch):
         return json.dumps({"weather": "晴"}, ensure_ascii=False)
     monkeypatch.setattr(quick, "call", fake_call)
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
-        assert await quick.answer("北京天气", "k", "m", client=c) == {"data": ['{"weather": "晴"}']}
+        assert await quick.answer("北京天气", "k", "m", client=c) == {"data": ['{"weather": "晴"}'], "tools": ["get_current_weather"], "usage": {}}
     assert len(bodies) == 1
     assert bodies[0]["tools"][0]["function"]["name"] == "get_current_weather"
     assert "现在是" in bodies[0]["messages"][0]["content"]
@@ -77,7 +78,7 @@ async def test_quick_direct_answer():
     def handler(req):
         return httpx.Response(200, json={"choices": [{"message": {"content": "404。"}}]})
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
-        assert await quick.answer("200 加 204", "k", "m", client=c) == {"answer": "404。"}
+        assert await quick.answer("200 加 204", "k", "m", client=c) == {"answer": "404。", "usage": {}}
 
 
 def test_parse_result():
@@ -139,7 +140,7 @@ async def test_frontdesk_routes(store, tmp_path, monkeypatch):
     desk = FrontDesk(store, runner, "k", "m")
 
     async def classify(req, key, threshold):
-        return ("simple", 0.99) if "天气" in req else ("complex", 0.99)
+        return ("simple", 0.99, {}) if "天气" in req else ("complex", 0.99, {})
 
     async def answer(req, key, model, effort):
         return {"data": ["晴"]} if "北京" in req else {"answer": "好"}

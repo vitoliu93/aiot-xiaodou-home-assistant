@@ -78,6 +78,33 @@ claude -p --output-format stream-json --verbose --dangerously-skip-permissions <
 
 播过的任务记为已播，不再重复。
 
+## 会话日志与遥测
+
+后台把每次会话记成结构化事件，用来观察和迭代。所有数据只在本机，不接外部服务。
+
+| 存储 | 位置 |
+| --- | --- |
+| 事件库 | `<data_dir>/telemetry.db`（SQLite，`sessions` 和 `events` 两张表） |
+| 录音 | `<data_dir>/sessions/<日期>/<会话号>/up.wav`（设备上送，AEC 后）和 `down.wav`（下发播放）。两个文件按会话开始后的实际时间对齐，空隙补静音。保留 `telemetry.retention_days` 天（默认 30），后台每天清理 |
+
+`data_dir` 默认 `~/.local/share/xiaodou`。各模块调用 `telemetry.emit(kind, **data)` 写事件；会话号来自 `DeviceSession` 设置的上下文变量，云端会话和工具调用里发出的事件自动带上它。
+
+| 事件 | 来源 | 用途 |
+| --- | --- | --- |
+| `session.start` / `session.end` | 会话 | 触发方式、设备、结束原因、时长 |
+| `user.speech_start` / `user.text` | Seeduplex | 用户开口、识别文本 |
+| `assistant.audio_start` / `audio_done` / `canceled` / `text` | Seeduplex | 小豆出声时刻、回复文本。每轮时延 = `user.text` 到下一个 `assistant.audio_start` |
+| `tool.call` / `tool.result` | Seeduplex | 工具名、参数、耗时、结果 |
+| `route` / `quick` | 前台 | System One 判定结果、置信度、耗时；快答耗时 |
+| `task.submitted` / `started` / `finished` | 前台、调度器 | 任务时长、执行轮数、费用（美元）、链接或错误 |
+| `announce` | Seeduplex | 播报内容、是否完整播完 |
+| `interrupt` | 会话 | 打断来源：`device` 或 `cloud` |
+| `usage` | Seeduplex、System One、快答 | token 用量 |
+| `cloud.error` | Seeduplex | 云端错误 |
+| `device.hello` / `device.telemetry` | 设备 | 固件版本、重启原因、信号、内存、播放欠载等，字段见 [protocol.md](protocol.md) |
+
+查看用 `xiaodou-logs`（在 `host/` 下 `uv run xiaodou-logs`）：不带参数列最近会话；`show <会话号前缀>` 按时间线显示一次会话、每轮时延和录音路径；`stats --days N` 按天统计时延、判定分布、任务费用、token 和设备计数。
+
 ## 打断
 
 打断有两个来源，处理相同：设备立即冲刷播放缓冲，后台丢掉队列里没发出去的下行音频。

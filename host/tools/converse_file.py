@@ -37,7 +37,7 @@ async def main(text: str, out: Path, config_path: Path, wait_s: float, barge: st
     runner = asyncio.create_task(desk.runner.loop())
     t0 = time.monotonic()
     log = lambda kind, s: print(f"[{time.monotonic() - t0:5.2f}s] {kind}: {s}")
-    s = RealtimeSession(config.credentials["speech"]["api_key"], voice=config.settings.get("seeduplex", {}).get("voice", ""), on_text=log, tools=desk.tools())
+    s = RealtimeSession(config.credentials["speech"]["api_key"], voice=config.settings.get("seeduplex", {}).get("voice", ""), on_event=lambda kind, data: log(kind, data), tools=desk.tools())
     await s.start()
     log("session", s.session_id)
 

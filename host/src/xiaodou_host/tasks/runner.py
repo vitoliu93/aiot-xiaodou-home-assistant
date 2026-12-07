@@ -7,6 +7,7 @@ import re
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
+from ..telemetry import emit
 from .store import Task, TaskStore
 
 log = logging.getLogger(__name__)
@@ -71,6 +72,8 @@ class Runner:
         d = self.workdir / str(task.id)
         d.mkdir(parents=True, exist_ok=True)
         log.info("task %d started: %s", task.id, task.request)
+        emit("task.started", task_id=task.id)
+        result: dict = {}
         try:
             result = await asyncio.wait_for(self._exec(task, d), self.timeout_s)
             if result.get("is_error"):
@@ -87,6 +90,9 @@ class Runner:
             self.sem.release()
         done = self.store.get(task.id)
         log.info("task %d %s: %s", task.id, done.status, done.summary or done.error)
+        emit("task.finished", task_id=task.id, status=done.status,
+             duration_s=(done.finished_at or 0) - (done.started_at or 0), cost_usd=result.get("total_cost_usd"),
+             num_turns=result.get("num_turns"), link=done.link, error=done.error)
         try:
             await self.on_finished(done)
         except Exception:

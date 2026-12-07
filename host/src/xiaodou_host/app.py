@@ -7,16 +7,24 @@ from .gateway.server import serve
 from .tasks.frontdesk import FrontDesk
 from .tasks.runner import DEFAULT_COMMAND, Runner
 from .tasks.store import TaskStore
+from .telemetry import set_sink
+from .telemetry.recorder import purge
+from .telemetry.store import TelemetryStore
 
 log = logging.getLogger(__name__)
 
 DEFAULT_DATA_DIR = "~/.local/share/xiaodou"
 
 
+def data_dir(config: Config) -> Path:
+    s = config.settings
+    return Path(s.get("data_dir") or s.get("tasks", {}).get("data_dir") or DEFAULT_DATA_DIR).expanduser()
+
+
 def build_desk(config: Config) -> FrontDesk:
     t = config.settings.get("tasks", {})
     ark = config.settings.get("ark", {})
-    data = Path(t.get("data_dir", DEFAULT_DATA_DIR)).expanduser()
+    data = data_dir(config)
     store = TaskStore(data / "tasks.db")
     desk: FrontDesk | None = None
 
@@ -33,15 +41,30 @@ def build_desk(config: Config) -> FrontDesk:
     return desk
 
 
+async def purge_loop(audio_root: Path, keep_days: int) -> None:
+    while True:
+        for d in purge(audio_root, keep_days):
+            log.info("deleted recordings %s", d)
+        await asyncio.sleep(86400)
+
+
 async def run(config: Config) -> None:
     log.info("cloud path: %s", config.cloud.path)
+    tel = config.settings.get("telemetry", {})
+    data = data_dir(config)
+    set_sink(TelemetryStore(data / "telemetry.db"))
+    audio_root = data / "sessions" if tel.get("record_audio", True) else None
+    background = []
+    if audio_root:
+        background.append(asyncio.create_task(purge_loop(audio_root, int(tel.get("retention_days", 30)))))
+    log.info("telemetry in %s; recording %s", data, "on" if audio_root else "off")
     desk = build_desk(config) if config.credentials.get("ark", {}).get("api_key") else None
     if desk is None:
         log.warning("no ark api key: front desk and background tasks disabled")
-        await serve(config)
-        return
-    loop = asyncio.create_task(desk.runner.loop())
+    else:
+        background.append(asyncio.create_task(desk.runner.loop()))
     try:
-        await serve(config, desk=desk)
+        await serve(config, desk=desk, audio_root=audio_root)
     finally:
-        loop.cancel()
+        for t in background:
+            t.cancel()

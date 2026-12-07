@@ -20,6 +20,7 @@ import websockets
 from ...audio.resample import Resampler24to16
 from ...clock import today
 from ...skills import REGISTRY, Skill, call
+from ...telemetry import current_session, emit
 from ..base import CloudEvent
 
 log = logging.getLogger(__name__)
@@ -30,7 +31,7 @@ DEFAULT_VOICE = "zh_female_vv_uranus_bigtts"
 DEFAULT_INSTRUCTIONS = (
     "你是小豆，一个家用语音助手，负责和用户对话、接收任务。说话简短、口语化。"
     "用户提问或提要求时（查天气、算数、查资料、做事情），调用 handle_request，不要自己编答案；"
-    "用户问之前交代的任务进度时，调用 list_tasks。纯闲聊直接回答。"
+    "用户问之前交代的任务进度时，调用 list_tasks。闲聊、讲故事、出主意直接回答，不要调用工具。"
 )
 ANNOUNCE_GRACE_S = 1.5  # wait this long after the user stops talking before announcing
 ANNOUNCE_START_TIMEOUT_S = 5  # after a commit, treat as busy until its audio starts, at most this long
@@ -38,12 +39,13 @@ ANNOUNCE_START_TIMEOUT_S = 5  # after a commit, treat as busy until its audio st
 
 class RealtimeSession:
     def __init__(self, api_key: str, voice: str = "", instructions: str = "", endpoint: str = ENDPOINT,
-                 on_text=None, tools: dict[str, Skill] | None = None) -> None:
+                 on_event=None, tools: dict[str, Skill] | None = None) -> None:
         self.api_key = api_key
         self.voice = voice or DEFAULT_VOICE
         self.instructions = instructions or DEFAULT_INSTRUCTIONS
         self.endpoint = endpoint
-        self.on_text = on_text or (lambda kind, text: None)
+        self.on_event = on_event or (lambda kind, data: None)
+        self.tag = current_session.get()  # device session id, for events emitted from other tasks
         self.tools = tools if tools is not None else REGISTRY
         self._user_talking = False
         self._user_done_at = 0.0
@@ -88,6 +90,7 @@ class RealtimeSession:
             await self.ws.close()
             raise RuntimeError(f"session.create failed: {json.dumps(msg, ensure_ascii=False)[:500]}")
         self.session_id = (msg.get("session") or {}).get("id")
+        self._emit("cloud.session", cloud_session_id=self.session_id)
         self._reader = asyncio.create_task(self._read())
 
     async def _send(self, event: dict[str, Any]) -> None:
@@ -123,7 +126,7 @@ class RealtimeSession:
             while self.speaking and self._interrupts == before and not self._closed.is_set():
                 await asyncio.sleep(0.2)
             ok = started and self._interrupts == before and not self._closed.is_set()
-            self.on_text("announce" if ok else "announce_failed", text)
+            self._emit("announce", text=text, ok=ok)
             return ok
 
     def _busy(self) -> bool:
@@ -181,6 +184,7 @@ class RealtimeSession:
             self._responses_started += 1
             self._commit_sent_at = 0.0
             self._response_id = msg.get("response_id")
+            self._emit("assistant.audio_start", response_id=self._response_id)
             if self._response_id != self._dropped_response:
                 self._dropped_response = None
         elif t == "response.output_audio.delta":
@@ -195,8 +199,16 @@ class RealtimeSession:
                 await self._out.put(pcm16)
         elif t in ("response.output_audio.done", "response.canceled"):
             self._generating = False
+            self._emit("assistant.audio_done" if t.endswith("done") else "assistant.canceled", response_id=msg.get("response_id"))
+        elif t == "response.done":
+            usage = (msg.get("response") or {}).get("usage") or {}
+            if usage:
+                self._emit("usage", source="seeduplex", input_tokens=usage.get("input_tokens"),
+                           output_tokens=usage.get("output_tokens"), total_tokens=usage.get("total_tokens"),
+                           details={k: v for k, v in usage.items() if k.endswith("details")})
         elif t == "conversation.item.input_audio_transcription.started":
             self._user_talking = True
+            self._emit("user.speech_start")
             if self.speaking:  # user barges in while the model talks or the device still plays
                 was_generating = self._generating
                 self._stop_playback()
@@ -207,13 +219,14 @@ class RealtimeSession:
         elif t == "conversation.item.input_audio_transcription.completed":
             self._user_talking = False
             self._user_done_at = time.monotonic()
-            self.on_text("user", msg.get("transcript") or msg.get("text") or "")
+            self._emit("user.text", text=msg.get("transcript") or msg.get("text") or "")
         elif t == "response.output_text.done":
-            self.on_text("assistant", msg.get("text") or "")
+            self._emit("assistant.text", text=msg.get("text") or "")
         elif t == "response.function_call_arguments.done":
             asyncio.create_task(self._run_tools(msg))
         elif t == "error":
             log.error("realtime error: %s", json.dumps(msg, ensure_ascii=False)[:500])
+            self._emit("cloud.error", error=msg.get("error") or msg)
         elif t == "session.closed":
             await self.ws.close()
 
@@ -227,13 +240,18 @@ class RealtimeSession:
     async def _run_tool_items(self, items: list[dict[str, Any]]) -> None:
         for it in items:
             name, args, call_id = it.get("name", ""), it.get("arguments", "{}"), it.get("call_id", "")
-            self.on_text("tool", f"{name}({args})")
+            self._emit("tool.call", name=name, arguments=args, call_id=call_id)
+            t0 = time.monotonic()
             result = await call(name, args, self.tools)
-            self.on_text("tool_result", result)
+            self._emit("tool.result", name=name, call_id=call_id, ms=(time.monotonic() - t0) * 1000, result=result[:2000])
             await self._send({
                 "type": "conversation.item.create",
                 "items": [{"call_id": call_id, "role": "tool", "content": [{"type": "input_text", "text": result}]}],
             })
+
+    def _emit(self, kind: str, **data: Any) -> None:
+        emit(kind, session_id=self.tag, **data)
+        self.on_event(kind, data)
 
     async def close(self) -> None:
         if self.ws is None or self._closed.is_set():

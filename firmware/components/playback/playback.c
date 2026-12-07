@@ -13,6 +13,7 @@
 #define CAPACITY (CONFIG_XIAODOU_PLAYBACK_BUFFER_MS * BYTES_PER_MS)
 #define PREBUFFER (CONFIG_XIAODOU_PLAYBACK_PREBUFFER_MS * BYTES_PER_MS)
 #define CHUNK_BYTES (20 * BYTES_PER_MS)
+#define UNDERRUN_GAP_MS 500
 
 static const char *TAG = "playback";
 
@@ -26,6 +27,8 @@ static uint8_t s_carry;
 static SemaphoreHandle_t s_lock;
 static uint32_t s_underruns;
 static uint32_t s_overflows;
+static bool s_drained;
+static TickType_t s_drained_at;
 
 static void ring_write(const uint8_t *data, size_t len)
 {
@@ -50,6 +53,12 @@ static size_t ring_read(uint8_t *out, size_t max)
 void playback_push(const uint8_t *pcm, size_t len)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_drained) {
+        if (xTaskGetTickCount() - s_drained_at < pdMS_TO_TICKS(UNDERRUN_GAP_MS)) {
+            s_underruns++;
+        }
+        s_drained = false;
+    }
     if (s_has_carry && len > 0) {
         uint8_t pair[2] = {s_carry, pcm[0]};
         if (CAPACITY - s_count >= 2) {
@@ -81,6 +90,7 @@ void playback_flush(void)
     s_count = 0;
     s_has_carry = false;
     s_primed = false;
+    s_drained = false;
     s_muted = true;
     xSemaphoreGive(s_lock);
     audio_io_mute(true);
@@ -117,8 +127,9 @@ static void playback_task(void *arg)
         }
         size_t n = s_primed ? ring_read(chunk, CHUNK_BYTES) : 0;
         if (s_primed && n == 0) {
-            s_underruns++;
             s_primed = false;
+            s_drained = true;
+            s_drained_at = xTaskGetTickCount();
         }
         xSemaphoreGive(s_lock);
 
