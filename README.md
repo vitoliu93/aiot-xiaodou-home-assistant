@@ -12,6 +12,7 @@
 │   ├── architecture.md      分层、模块边界、技术选型
 │   ├── protocol.md          设备 ↔ 本机后台的局域网协议（唯一出处）
 │   ├── poc.md               POC 步骤与验收标准
+│   ├── roadmap.md           计划中的功能（放歌和电台）
 │   └── open-questions.md    待核实项
 ├── config/
 │   └── xiaodou.example.yaml 本机配置模板；复制为 xiaodou.yaml 后填密钥
