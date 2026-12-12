@@ -64,10 +64,15 @@ def clip(text: str, n: int = TEXT_LIMIT) -> str:
 
 
 class Tape:
-    def __init__(self, path: Path) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(path)
-        self.db.executescript(SCHEMA)
+    def __init__(self, path: Path, readonly: bool = False) -> None:
+        if readonly:
+            self.db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self.db = sqlite3.connect(path)
+            self.db.executescript(SCHEMA)
+        self.memory = None  # memory.Memory: facts about the household
+        self.front_chars = 600  # cap on the facts the front desk gets
 
     def append(self, kind: str, text: str = "", session_id: str | None = None, **data: Any) -> int:
         cur = self.db.execute(
@@ -124,21 +129,26 @@ class Tape:
                 pairs.append((None, [e]))
         return pairs[-turns:] if turns > 0 else []
 
-    def user_facts(self) -> list[str]:
-        """Facts about the user for the front desk. Not built yet."""
-        return []
+    def user_facts(self, stats: dict | None = None) -> list[str]:
+        """Active facts about the household for the front desk: whole facts within front_chars."""
+        if self.memory is None:
+            return []
+        facts, chars, left_out = self.memory.front(self.front_chars)
+        if stats is not None:
+            stats.update(facts=len(facts), chars=chars, left_out=left_out, limit=self.front_chars)
+        return facts
 
 
-def front_context(tape: Tape | None, turns: int) -> str:
-    """Text added to the front desk's instructions when a session opens."""
-    if tape is None or turns <= 0:
+def front_context(tape: Tape | None, turns: int, stats: dict | None = None) -> str:
+    """Text added to the front desk's instructions when a session opens. stats gets the facts' count and size."""
+    if tape is None:
         return ""
     parts = []
-    facts = tape.user_facts()
+    facts = tape.user_facts(stats)
     if facts:
-        parts.append("关于用户：\n" + "\n".join(f"- {f}" for f in facts))
+        parts.append("关于这家人（以前聊天时记下的，用来称呼和接话，不用主动念出来）：\n" + "\n".join(f"- {f}" for f in facts))
     lines = []
-    for user, replies in tape.recent_turns(turns):
+    for user, replies in tape.recent_turns(turns) if turns > 0 else []:
         first = user or replies[0]
         lines.append(f"（{stamp(first.ts)}）")
         if user:
@@ -183,6 +193,8 @@ def back_messages(anchor: Entry | None, entries: list[Entry]) -> list[dict[str, 
     if anchor and anchor.text:
         msgs.append({"role": "system", "content": f"更早的记录摘要（到 {stamp(anchor.ts)}）：{anchor.text}"})
     for e in entries:
+        if e.kind == "route":  # bookkeeping; shown to the model it gets copied into spoken answers
+            continue
         role, content = render(e)
         if msgs and msgs[-1]["role"] == role:
             msgs[-1]["content"] += "\n" + content

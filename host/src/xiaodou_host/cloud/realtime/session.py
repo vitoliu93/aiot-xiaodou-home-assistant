@@ -85,9 +85,13 @@ class RealtimeSession:
         return self._generating or time.monotonic() < self._play_until
 
     def _session_body(self) -> dict[str, Any]:
+        stats: dict[str, Any] = {}
+        context = front_context(self.tape, self.history_turns, stats)
+        if self.tape is not None:
+            self._emit("memory.front", **stats, instructions_chars=len(self.instructions) + len(context))
         return {
             "model": MODEL,
-            "instructions": f"{self.instructions}\n现在是 {today()}。{front_context(self.tape, self.history_turns)}",
+            "instructions": f"{self.instructions}\n现在是 {today()}。{context}",
             "audio": {
                 "input": {"format": {"type": "pcm", "rate": 16000}},
                 "output": {"format": {"type": "pcm_s16le", "rate": 24000}, "voice": self.voice},

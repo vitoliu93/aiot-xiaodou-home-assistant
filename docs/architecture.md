@@ -89,11 +89,68 @@ claude -p --output-format stream-json --verbose --dangerously-skip-permissions <
 
 **后台（`handle_request`）的上下文** 从磁带组装：取最后一个锚点的摘要，加上它覆盖范围之后的记录，转成方舟的 messages，放在当前请求前面。条数和字数有上限（`tape.context_entries` 默认 40 条，`tape.context_chars` 默认 4000 字，单条截到 300 字），超出时只带最新的那些，同时在请求之外异步调方舟写一个新锚点：把除最新 `tape.keep_recent`（默认 10）条以外的记录压成 300 字以内的摘要。摘要失败或还没写好时，退化成只带最新的若干条，不拖慢当次回答。交给执行者的任务也带上最近 10 条记录，写在 `claude -p` 的提示词里，帮它理解「刚才那个」；执行者仍然是一个任务一个进程。
 
-**前台语音模型** 不读整条磁带。开会话时把最近 `tape.front_turns`（默认 5）轮对话（`user` 配上它后面的 `assistant` / `announce`）写进 `instructions`。关于用户的事实留了接口 `Tape.user_facts()`，现在返回空。
+**前台语音模型** 不读整条磁带。开会话时把最近 `tape.front_turns`（默认 5）轮对话（`user` 配上它后面的 `assistant` / `announce`）写进 `instructions`。关于这家人的事实也一起写进去，见下一节「用户记忆」。
 
 Seeduplex 文档里的两种历史注入实测都不起作用：`session.create` 的 `extension.dialog.dialog_context`（试过秒和毫秒时间戳，也试过放在 `session.dialog` 下），以及 `conversation.item.create` 的 `type: message` 条目（服务端回 `conversation.item.added`，但模型仍说「你没跟我说过」）。写进 `instructions` 实测有效，所以用它。
 
 **时效。** 前台和后台的提示词都写明：天气、新闻、时间、价格这类会变的事，历史里的答案已经过时，要重新查。后台把这句话放在历史之后、当前请求之前；放在开头时，实测模型会照搬半分钟前查到的天气。
+
+## 用户记忆
+
+小豆从对话里记下关于这家人的长期事实，开会话时带给前台，越用越懂这家人。做法参照 Hermes Agent 的记忆和 OpenClaw 的 dreaming（「提炼」），但只取其中几样：小而硬的容量上限、会话内冻结的快照、后台复盘、晋升门槛、改写前留旧版本。代码在 `memory.py`。
+
+**存储。** 事实放在 `tasks.db` 的 `facts` 表，不放磁带表，也不碰磁带的触发器。每次新增、改写、停用、恢复都插一行新版本，表上有触发器禁止更新和删除，所以旧版本和停用的事实都在，能查能恢复。一条事实的当前状态是它最新的那一行。每行记下依据：磁带记录号（`sources`）和这些记录的日期（`dates`，代码按磁带时间算，不用模型给的日期）。`memory_state` 表记提炼游标（处理到的磁带记录号）；`memory_test_sessions` 表记被标成测试的会话。
+
+**三种事实和生效门槛。**
+
+| 种类 | 来源 | 生效 |
+| --- | --- | --- |
+| `explicit` | 用户明说「记住」「以后」「总是」，`handle_request` 当场调工具 `remember` 写入 | 立即生效 |
+| `stated` | 用户直接说出的稳定事实：称呼、家庭成员、住哪、忌口、明确的喜恶。提炼时加入 | 立即生效 |
+| `habit` | 从反复的行为归纳的习惯，例如常问某个城市的天气。提炼时加入 | 先做候选，依据覆盖 2 个不同日期才生效 |
+
+设备分不清谁在说话，家人和孩子都会用，所以事实按「这家人」记，主语写清楚（例如「家里养了一只猫」），不猜是谁说的。
+
+**提炼。** 后台用方舟文本模型（默认同 `ark.model`，`memory.model` 可改）提炼，不占前台会话。触发时机：后台启动时补跑一次；之后在没有会话、离最后一条磁带记录和上次提炼都满 `memory.idle_min`（默认 10）分钟、且游标之后有新记录时再跑；提炼失败时，等下一个空闲期再试。输入是游标之后的 `user`、`assistant`、`announce` 记录，一次最多 `memory.batch_entries`（默认 200）条，不含锚点（锚点是模型写的摘要，不是用户的话）和测试会话；含敏感内容的行整行略去。模型只返回 JSON 操作（`add`、`revise`、`support`、`retire`、`merge`），由代码检查后执行：
+
+- 每条操作的依据只能是这一批里用户说的话（`user` 记录）。没有依据的丢弃。`merge` 例外：它把几条生效事实合成一条，保留原来的依据，用在总长超出上限或条目重复时。
+- 新增和改写的文字过一遍敏感内容过滤（见下）。
+- `support` 给已有候选补依据，日期够 2 个时转为生效。提示词里列出已有候选，所以跨天的依据能接上。
+- 一次停用的生效事实（含被合并掉的）超过四分之一，整次作废：游标不动，记 `memory.dream.rejected`。等磁带有新记录时重新提炼这一批。
+- 全部操作和游标在一个事务里提交。
+
+更正和合并不论来自语音、命令行还是提炼，都是给原条目加一个新版本：改写记 `revise`，合并时第一条记 `revise`（备注「合并了 …」），其余记 `retire`（备注「合并进 …」），都过敏感内容过滤，都发 `memory.fact` 事件。
+
+提示词按 Hermes 后台复盘的规则写：只记对话里有依据的事；不从话题、语气推断性格、情绪、能力；一次性的请求不算长期偏好，除非用户说了「总是」「以后」「记住」；问某地天气不等于住在那里。
+
+**使用。** 前台开会话时取一次生效的事实，写进 `instructions` 的「关于这家人」，会话内不变；新写入的事实下次开会话起生效。总长上限 `memory.front_chars`（默认 600 字）。放不下的事实整条不带，不截半句，`explicit` 优先；超出时下次提炼的提示词会要求合并精简。后台 `handle_request` 的快答和交给执行者的任务带同一份事实，快答那份带编号，供 `forget` 用。**事实会随 `instructions` 发给云端的 Seeduplex 语音模型，也会随请求发给方舟模型，这是既定设计。**
+
+**语音控制。** 用户说「记住……」「忘掉……」、问「你记得我什么」，前台照常调 `handle_request`，后台照常用 System One 判定。判定标准里写明：记住或忘掉关于这家人的事、问记得什么算简单；设提醒、闹钟、日程、待办算复杂。简单的交给快答模型，它除了天气等工具，还有四个记忆工具：`remember`（写入 `explicit` 事实，说明里写了提醒和待办不算）、`correct`（用户说「不对，猫是三岁」「把不吃香菜改成不吃葱」时按编号改写原条目，旧版本留在历史里；找不到对应条目时什么也不改，告诉用户没记过）、`forget`（按编号停用，不删除）、`recall`（列出生效事实）。所以「记住明天九点提醒我买牛奶」照旧进任务库，不写事实。不给 Seeduplex 加新工具。
+
+**不记的内容。** 密码、验证码、证件号、银行卡号、Wi-Fi 密码、电话号码。代码在每次写入前再过滤一遍（`memory.sensitive()`：关键词，加上连续 6 位以上的数字），不只靠提示词；被拦下的记 `memory.filtered`。
+
+**测试会话。** 外放合成语音的测试和真人的话在磁带里分不开。做外放测试后，用 `xiaodou-memory mark-test` 把那几次会话标成测试，它们不参与提炼：
+
+```sh
+uv run xiaodou-memory mark-test 9a7a7330                     # 会话号前缀
+uv run xiaodou-memory mark-test --from "2026-12-12 17:39" --to "2026-12-12 18:05"   # 按时间段
+```
+
+**命令行**（在 `host/` 下）：
+
+```sh
+uv run xiaodou-memory list [--all]        # 生效的事实；--all 加上候选和停用的
+uv run xiaodou-memory history <编号>      # 一条事实的全部版本
+uv run xiaodou-memory dream --dry-run     # 对真实磁带试跑一次提炼，只打印，不写入（只读打开数据库）
+uv run xiaodou-memory dream               # 真跑一次
+uv run xiaodou-memory remember "<事实>"   # 直接写一条 explicit 事实
+uv run xiaodou-memory retire <编号>       # 停用；restore <编号> 恢复
+uv run xiaodou-memory revise <编号> "<新内容>"          # 更正一条，旧版本留在 history 里
+uv run xiaodou-memory merge <编号> <编号>... "<合并后的内容>"   # 并进第一条，其余停用，备注写明并进了哪条
+uv run xiaodou-memory tests               # 已标成测试的会话
+```
+
+**参考的做法。** Hermes Agent 的数字核对过源码（提交 `10ecd43a`）：两个文件，用户画像 `USER.md` 上限 1375 字符、agent 笔记 `MEMORY.md` 上限 2200 字符，写满时工具报错，让 agent 自己合并；会话开始时渲染成冻结快照，会话内不变；每 10 个用户轮次在后台复盘一次，复盘规则就是上面那几条。OpenClaw 的部分只来自官方文档网页，**未核对**源码：每天凌晨定时跑 light、REM、deep 三个阶段；按召回次数、查询多样性、新近度等六项加权打分，过门槛才写进长期记忆；改写前把旧版本存进 SQLite；一次改写丢掉的旧条目不超过 25%。小豆没照搬的：前台写记忆（实时语音模型不该为写记忆占回合）、六项打分和三阶段（小豆没有召回数据，事实只有几十条）、固定钟点（电脑可能不在线）、外接记忆服务、向量检索、性格画像、声纹识别。
 
 ## 结果播报
 
@@ -128,6 +185,11 @@ Seeduplex 文档里的两种历史注入实测都不起作用：`session.create`
 | `task.list` | 前台 | `list_tasks` 的关键词和返回的任务号 |
 | `task.acknowledged` | 前台 | 用户表示知道了的任务号，之后不再播报 |
 | `display.text` | 会话 | 下发给设备屏幕的文字字数和角色：`assistant` 回复、`user` 用户的话、`thinking` 等待中的「…」（`reply.text`） |
+| `memory.dream.start` / `memory.dream.end` / `memory.dream.rejected` | 提炼 | 触发原因、读了多少条、跳过多少测试记录、各类操作数、游标、生效事实总字数、耗时；整次作废的原因 |
+| `memory.fact` | 提炼、前台、命令行 | 事实的新增、改写、补依据、转为生效、停用、恢复：编号、种类、状态、文字、由谁写 |
+| `memory.filtered` | 提炼、前台、命令行 | 被敏感内容过滤拦下的写入：原因、字数（不记原文） |
+| `memory.front` / `memory.back` | Seeduplex、前台 | 前台这次带了几条事实、多少字、几条因超出上限没带、`instructions` 总字数；后台快答带了几条 |
+| `memory.test_session` | 命令行 | 被标成测试的会话 |
 | `tape.context` / `tape.anchor` | 前台 | 后台这次带了多少条磁带记录、从哪个锚点起、有没有截掉；新锚点覆盖到哪条、摘要字数、耗时、失败原因 |
 | `thinking.start` / `thinking.say` / `thinking.end` | Seeduplex | 前台调用工具到开始出声回答之间的等待：开始时的工具名；说「我想一下」时已等了多久；结束原因（`answer`、`interrupt`、`closed`）、总时长、说没说、是否转成了后台任务 |
 | `interrupt` | 会话 | 打断来源：`device` 或 `cloud` |

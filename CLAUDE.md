@@ -24,6 +24,7 @@ uv run python tools/verify_cloud.py                    # 用最便宜的调用�
 uv run python tools/converse_file.py "北京今天天气怎么样" -v   # 合成语音和真实云端对话一轮（会产生少量费用）；--barge 测打断
 uv run python tools/make_prompts.py                     # 用云端音色重新合成唤醒应答「诶？」和「我想一下」（会产生少量费用）
 uv run xiaodou-logs                                    # 最近会话；show <会话号> 看时间线和录音；stats 看每天时延、费用、设备计数
+uv run xiaodou-memory list --all                       # 用户记忆；dream --dry-run 试跑提炼；mark-test 把外放测试会话排除出提炼
 ```
 
 固件（需要 ESP-IDF v5.x，在 `firmware/` 下）：`idf.py set-target esp32s3 && idf.py build`。
@@ -45,6 +46,8 @@ uv run xiaodou-logs                                    # 最近会话；show <�
 **工具以纯函数为中心。** `skills/` 里每个工具注册到 `REGISTRY`（名称、描述、JSON Schema 参数、async 函数），统一经 `skills.call(name, arguments_json)` 调用，异常转成 `{"error": ...}` 回给模型。工具结果要短，会被模型念出来。新增 skill 用同一种注册方式，不另做框架。skill 只给快答模型（`tasks/quick.py`）用；Seeduplex 只挂 `tasks/frontdesk.py` 的 `handle_request`、`list_tasks` 和 `acknowledge_task`。
 
 **对话磁带。** `tape.py` 是一条只追加的磁带（`tasks.db` 的 `tape` 表），记录用户和小豆说的话、后台的请求、判定、工具、答案和任务。后台 `handle_request` 从磁带取最后一个锚点之后的记录当上下文；前台开会话时只带最近几轮，写进 `instructions`。见 `docs/architecture.md`「对话磁带」。
+
+**用户记忆。** `memory.py`：后台在空闲时用方舟模型从磁带提炼关于这家人的事实（`tasks.db` 的 `facts` 表，只追加版本，停用不删除），前台开会话时带上，总长有上限。用户说「记住」「忘掉」「不对，应该是…」走 `handle_request`：System One 照常判定，判为简单的由快答模型调记忆工具（`remember`、`correct`、`forget`、`recall`），提醒类判为复杂，进任务库。命令行 `xiaodou-memory revise` / `merge` 更正和合并，旧版本都留着。外放合成语音做测试后，用 `uv run xiaodou-memory mark-test` 把那几次会话标成测试，否则测试的话会被当成这家人的事。见 `docs/architecture.md`「用户记忆」。
 
 **会话日志与遥测。** 各模块用 `telemetry.emit(kind, **data)` 写结构化事件到 `<data_dir>/telemetry.db`，会话录音在 `<data_dir>/sessions/`，见 `docs/architecture.md`「会话日志与遥测」。新增功能要同时加事件，否则线上看不到它的表现。
 

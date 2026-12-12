@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 
+from ..memory import Memory, day, sensitive
 from ..skills.registry import Skill
 from ..tape import Tape, back_messages, render, summary_source
 from ..telemetry import current_session, emit
@@ -51,7 +52,7 @@ class FrontDesk:
     def __init__(self, store: TaskStore, runner: Runner, ark_key: str, model: str,
                  reasoning_effort: str = "none", threshold: float = 0.7, push: bool = True,
                  tape: Tape | None = None, context_entries: int = 40, context_chars: int = 4000,
-                 keep_recent: int = 10) -> None:
+                 keep_recent: int = 10, memory: Memory | None = None) -> None:
         self.store = store
         self.runner = runner
         self.ark_key = ark_key
@@ -67,21 +68,37 @@ class FrontDesk:
         self.context_chars = context_chars
         self.keep_recent = keep_recent  # a new anchor leaves this many newest entries outside its summary
         self._summarizing: asyncio.Task | None = None
+        self.memory = memory  # facts about the household; handle_request gets them and can change them
 
     def _record(self, kind: str, text: str = "", **data: Any) -> None:
         if self.tape:
             self.tape.append(kind, text, current_session.get(), **data)
 
+    def _facts(self) -> tuple[list[dict[str, str]], str]:
+        """The same facts the front desk gets, numbered so forget can name them."""
+        if not self.memory or not self.tape:
+            return [], ""
+        texts, chars, _ = self.memory.front(self.tape.front_chars)
+        keep = set(texts)
+        facts = [f for f in self.memory.facts("active") if f.text in keep]
+        if not facts:
+            return [], ""
+        listing = "\n".join(f"[{f.fact}] {f.text}" for f in facts)
+        emit("memory.back", facts=len(facts), chars=chars)
+        return ([{"role": "system", "content": f"关于这家人（记忆编号和内容）：\n{listing}"}],
+                "关于这家人：\n" + "\n".join(f"- {f.text}" for f in facts) + "\n")
+
     def _context(self) -> tuple[list[dict[str, str]], str]:
         """Back-end context from the tape: chat messages for Ark and plain text for a task prompt."""
+        facts, facts_text = self._facts()
         if not self.tape:
-            return [], ""
+            return facts, facts_text
         anchor, entries, cut = self.tape.window(self.context_entries, self.context_chars)
         if cut:
             self._summarize_later()
         text = "\n".join(c for _, c in (render(e) for e in entries[-10:]))
         emit("tape.context", entries=len(entries), anchor=anchor.id if anchor else None, cut=cut)
-        return back_messages(anchor, entries), text
+        return facts + back_messages(anchor, entries), facts_text + text
 
     def _summarize_later(self) -> None:
         if self._summarizing is None or self._summarizing.done():
@@ -129,7 +146,9 @@ class FrontDesk:
                  total_tokens=(usage.get("input_tokens") or 0) + (usage.get("output_tokens") or 0))
         if route == "simple":
             t1 = time.monotonic()
-            result = await quick.answer(request, self.ark_key, self.model, self.reasoning_effort, history=history)
+            extra = self.memory_tools()
+            result = await quick.answer(request, self.ark_key, self.model, self.reasoning_effort, history=history,
+                                        **({"tools": extra} if extra else {}))
             kind = "data" if "data" in result else "answer"
             for name, data in zip(result.get("tools", []), result.get("data", [])):
                 self._record("tool", data, name=name)
@@ -177,11 +196,107 @@ class FrontDesk:
         emit("task.acknowledged", task_id=task.id)
         return {"ok": True, "message": "已记下用户知道了，这条不会再播报。用一个短句回应即可，比如「好的」。"}
 
+    # ---- memory tools, for the quick model behind handle_request (not for Seeduplex)
+    def _evidence(self) -> tuple[list[int], list[str]]:
+        """The user's latest words in this session, as the source of an explicit fact."""
+        if not self.tape:
+            return [], []
+        sid = current_session.get()
+        if sid is None:
+            return [], []
+        rows = self.tape._entries("where kind = 'user' and session_id = ?", (sid,), order="id desc", limit=1)
+        return [r.id for r in rows], [day(r.ts) for r in rows]
+
+    async def remember(self, text: str) -> dict[str, Any]:
+        text = text.strip()
+        if not text:
+            return {"ok": False, "message": "没听清要记什么，请用户再说一遍。"}
+        if sensitive(text):
+            emit("memory.filtered", text_chars=len(text), reason=sensitive(text), by="voice")
+            return {"ok": False, "message": "这类内容（密码、验证码、证件号、卡号、电话号码等）不记。告诉用户不能帮他记这个。"}
+        same = [f for f in self.memory.facts("active", "candidate") if f.text == text]
+        if same:
+            return {"ok": True, "message": "这条已经记着了。"}
+        sources, dates = self._evidence()
+        self.memory.add(text, "explicit", sources, dates or [day(time.time())], "voice")
+        return {"ok": True, "message": "已记住，下次对话起生效。用一句话告诉用户记住了。"}
+
+    async def forget(self, ids: list[int]) -> dict[str, Any]:
+        done = []
+        for i in ids or []:
+            try:
+                done.append(self.memory.retire(int(i), "voice", "用户说忘掉").text)
+            except (ValueError, TypeError):
+                pass
+        if not done:
+            return {"ok": False, "message": "没找到要忘掉的那条。告诉用户没有记过这件事。"}
+        return {"ok": True, "forgotten": done, "message": "已经忘掉了，以后不会再用。用一句话告诉用户。"}
+
+    async def correct(self, id: int, text: str) -> dict[str, Any]:
+        text = text.strip()
+        f = self.memory.get(int(id)) if isinstance(id, (int, str)) and str(id).isdigit() else None
+        if f is None or f.status != "active":
+            return {"ok": False, "message": "没有找到要改的那条记忆，什么也没改。告诉用户之前没记过这件事。"}
+        if not text:
+            return {"ok": False, "message": "没听清要改成什么，请用户再说一遍。"}
+        if reason := sensitive(text):
+            emit("memory.filtered", text_chars=len(text), reason=reason, by="voice")
+            return {"ok": False, "message": "这类内容（密码、验证码、证件号、卡号、电话号码等）不记。告诉用户不能帮他记这个。"}
+        sources, dates = self._evidence()
+        self.memory.revise(f.fact, text, sources, dates or [day(time.time())], "voice", note=f"用户更正，原为「{f.text}」")
+        return {"ok": True, "before": f.text, "after": text, "message": "已经改好了，下次对话起生效。用一句话告诉用户改好了。"}
+
+    async def recall(self) -> dict[str, Any]:
+        facts = [f.text for f in self.memory.facts("active")]
+        if not facts:
+            return {"facts": [], "message": "还没记住关于这家人的事。"}
+        return {"facts": facts}
+
+    def memory_tools(self) -> dict[str, Skill] | None:
+        if not self.memory:
+            return None
+        return {
+            "remember": Skill(
+                "remember",
+                "用户明确要你记住一件关于自己或家人的长期事实（「记住…」「以后…」「总是…」）时调用。"
+                "提醒、闹钟、待办、要在某个时间做的事不是事实，不要调用。用户在更正已经记住的某条时用 correct，不要用这个新增。"
+                "text 写成一句以「这家人」为主语或主语清楚的事实，"
+                "例如「家里养了一只两岁的猫」「这家人不吃香菜」。不记密码、验证码、证件号、卡号、电话号码。",
+                {"type": "object", "properties": {"text": {"type": "string", "description": "要记住的事实，一句话"}},
+                 "required": ["text"]},
+                self.remember,
+            ),
+            "forget": Skill(
+                "forget",
+                "用户要你忘掉某件事时调用。ids 填「关于这家人」里对应条目的编号，可以是多条。",
+                {"type": "object", "properties": {"ids": {"type": "array", "items": {"type": "integer"},
+                                                          "description": "要忘掉的记忆编号"}},
+                 "required": ["ids"]},
+                self.forget,
+            ),
+            "correct": Skill(
+                "correct",
+                "用户说之前记住的某条不对、要改（「不对，猫是三岁」「把不吃香菜改成不吃葱」）时调用：id 填「关于这家人」里对应条目的编号，"
+                "text 写改正后的完整一句话。「关于这家人」里没有对应的条目时不要调用，也不要用 remember 新增，直接告诉用户之前没记过这件事。",
+                {"type": "object", "properties": {"id": {"type": "integer", "description": "要改的记忆编号"},
+                                                  "text": {"type": "string", "description": "改正后的事实，一句话"}},
+                 "required": ["id", "text"]},
+                self.correct,
+            ),
+            "recall": Skill(
+                "recall",
+                "用户问「你记得我什么」「你知道我们家什么」这类问题时调用，返回记住的全部事实。",
+                {"type": "object", "properties": {}},
+                self.recall,
+            ),
+        }
+
     def tools(self) -> dict[str, Skill]:
         return {
             "handle_request": Skill(
                 "handle_request",
                 "用户提出任何问题或要求时调用（查天气、算数、查资料、整理文档、执行任务等），把用户原话完整传进来。"
+                "用户说「记住…」「忘掉…」或问「你记得我什么」时也必须调用，由后台去记或去忘，不要自己答应。"
                 "返回 type=answer 时把 answer 念给用户；type=data 时用一两句口语说出 data 里的要点；type=task 时告诉用户任务已记下，做完会通知。纯闲聊不要调用。",
                 {"type": "object", "properties": {"request": {"type": "string", "description": "用户原话，补全指代"}},
                  "required": ["request"]},

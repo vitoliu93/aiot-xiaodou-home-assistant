@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 
 from ..clock import today
-from ..skills import REGISTRY, call
+from ..skills import REGISTRY, Skill, call
 
 ARK_URL = "https://ark.cn-beijing.volces.com/api/v3/chat/completions"
 SYSTEM = (
@@ -22,8 +22,11 @@ FRESH = "以上是历史记录。下面是现在的请求：涉及天气、新�
 
 
 async def answer(request: str, api_key: str, model: str, reasoning_effort: str = "none",
-                 client: httpx.AsyncClient | None = None, history: list[dict[str, str]] | None = None) -> dict[str, Any]:
-    """Returns {"answer": text} or {"data": [tool results]}, plus "usage". history: earlier messages from the tape."""
+                 client: httpx.AsyncClient | None = None, history: list[dict[str, str]] | None = None,
+                 tools: dict[str, Skill] | None = None) -> dict[str, Any]:
+    """Returns {"answer": text} or {"data": [tool results]}, plus "usage". history: earlier messages from the tape.
+    tools: extra tools for this call on top of skills.REGISTRY (the memory tools)."""
+    registry = {**REGISTRY, **(tools or {})}
     messages = [
         {"role": "system", "content": f"{SYSTEM}\n现在是 {today()}。"},
         *(history or []),
@@ -31,8 +34,8 @@ async def answer(request: str, api_key: str, model: str, reasoning_effort: str =
         {"role": "user", "content": request},
     ]
     body: dict[str, Any] = {"model": model, "messages": messages, "max_tokens": 400, "reasoning_effort": reasoning_effort}
-    if REGISTRY:
-        body["tools"] = [s.as_openai_tool() for s in REGISTRY.values()]
+    if registry:
+        body["tools"] = [s.as_openai_tool() for s in registry.values()]
     own = client is None
     client = client or httpx.AsyncClient(timeout=30)
     try:
@@ -44,7 +47,7 @@ async def answer(request: str, api_key: str, model: str, reasoning_effort: str =
         calls = msg.get("tool_calls") or []
         if not calls:
             return {"answer": msg.get("content") or "", "usage": usage}
-        results = [await call(tc["function"]["name"], tc["function"].get("arguments") or "{}") for tc in calls]
+        results = [await call(tc["function"]["name"], tc["function"].get("arguments") or "{}", registry) for tc in calls]
         return {"data": results, "tools": [tc["function"]["name"] for tc in calls], "usage": usage}
     finally:
         if own:

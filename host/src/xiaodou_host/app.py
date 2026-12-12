@@ -3,6 +3,7 @@ import logging
 from pathlib import Path
 
 from .config import Config
+from .memory import Dreamer, Memory, ark_chat
 from .tape import Tape
 from .gateway.server import serve
 from .tasks.frontdesk import FrontDesk
@@ -26,8 +27,13 @@ def build_desk(config: Config) -> FrontDesk:
     t = config.settings.get("tasks", {})
     ark = config.settings.get("ark", {})
     tp = config.settings.get("tape", {})
+    mem = config.settings.get("memory", {})
     data = data_dir(config)
     store = TaskStore(data / "tasks.db")
+    tape = Tape(data / "tasks.db")
+    memory = Memory(data / "tasks.db") if mem.get("enabled", True) else None
+    tape.memory = memory
+    tape.front_chars = int(mem.get("front_chars", 600))
     desk: FrontDesk | None = None
 
     async def on_finished(task):
@@ -39,11 +45,22 @@ def build_desk(config: Config) -> FrontDesk:
                     max_parallel=int(t.get("max_parallel", 1)), timeout_s=float(t.get("timeout_min", 60)) * 60)
     desk = FrontDesk(store, runner, config.credentials["ark"]["api_key"], ark["model"],
                      ark.get("reasoning_effort", "none"), float(t.get("route_threshold", 0.7)),
-                     push=bool(t.get("push", True)), tape=Tape(data / "tasks.db"),
+                     push=bool(t.get("push", True)), tape=tape,
                      context_entries=int(tp.get("context_entries", 40)), context_chars=int(tp.get("context_chars", 4000)),
-                     keep_recent=int(tp.get("keep_recent", 10)))
+                     keep_recent=int(tp.get("keep_recent", 10)), memory=memory)
     log.info("task data in %s", data)
     return desk
+
+
+def build_dreamer(config: Config, desk: FrontDesk) -> Dreamer | None:
+    if desk.memory is None:
+        return None
+    mem = config.settings.get("memory", {})
+    ark = config.settings.get("ark", {})
+    chat = ark_chat(config.credentials["ark"]["api_key"], mem.get("model") or ark["model"],
+                    ark.get("reasoning_effort", "none"))
+    return Dreamer(desk.memory, desk.tape, chat, front_chars=desk.tape.front_chars,
+                   batch=int(mem.get("batch_entries", 200)))
 
 
 async def purge_loop(audio_root: Path, keep_days: int) -> None:
@@ -68,6 +85,10 @@ async def run(config: Config) -> None:
         log.warning("no ark api key: front desk and background tasks disabled")
     else:
         background.append(asyncio.create_task(desk.runner.loop()))
+        dreamer = build_dreamer(config, desk)
+        if dreamer:
+            idle_s = float(config.settings.get("memory", {}).get("idle_min", 10)) * 60
+            background.append(asyncio.create_task(dreamer.keep(lambda: bool(desk.sessions), idle_s)))
     try:
         await serve(config, desk=desk, audio_root=audio_root)
     finally:

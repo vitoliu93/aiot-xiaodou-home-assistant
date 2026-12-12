@@ -44,5 +44,12 @@ tape:                      # 一条只追加的对话磁带，存在 tasks.db �
   context_chars: 4000      # 后台每次带的记录字数上限；超出时在请求之外生成摘要锚点
   keep_recent: 10          # 生成摘要时，最新的这么多条不进摘要
 
+memory:                    # 用户记忆：后台从磁带提炼关于这家人的事实，前台开会话时带上
+  enabled: true
+  idle_min: 10             # 会话结束后空闲满这么多分钟、且磁带有新记录时提炼一次；后台启动时也补跑一次
+  front_chars: 600         # 前台带的事实总长上限（字）；放不下的整条不带，由下次提炼合并精简
+  batch_entries: 200       # 一次提炼最多读的磁带记录条数
+  # model: ...             # 提炼用的方舟模型，默认同 ark.model
+
 weather:
   provider: open-meteo # 不需要密钥
