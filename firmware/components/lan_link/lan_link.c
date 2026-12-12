@@ -176,6 +176,9 @@ static void handle_control(const char *json, int len)
         if (s_handlers.on_session_started) s_handlers.on_session_started();
     } else if (!strcmp(t, "session.end")) {
         if (s_handlers.on_session_end) s_handlers.on_session_end();
+    } else if (!strcmp(t, "reply.text")) {
+        const cJSON *text = cJSON_GetObjectItemCaseSensitive(root, "text");
+        if (cJSON_IsString(text) && s_handlers.on_reply_text) s_handlers.on_reply_text(text->valuestring);
     } else if (!strcmp(t, "session.request")) {
         if (s_handlers.on_session_request) s_handlers.on_session_request();
     } else if (!strcmp(t, "interrupt")) {

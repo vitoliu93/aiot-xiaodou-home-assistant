@@ -5,7 +5,8 @@ from typing import Literal, Protocol
 
 @dataclass(frozen=True)
 class CloudEvent:
-    kind: Literal["interrupted", "closed"]
+    kind: Literal["interrupted", "closed", "text"]
+    text: str = ""  # kind "text": the words of the reply now playing
 
 
 class CloudSession(Protocol):

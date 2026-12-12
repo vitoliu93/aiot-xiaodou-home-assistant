@@ -108,6 +108,7 @@ static void enter_standby(void)
 static void barge_in(void)
 {
     playback_flush();
+    display_clear_text();
     lan_link_send_interrupt();
 }
 
@@ -182,9 +183,11 @@ static void link_disconnected(void) { post(EV_LINK_DOWN); }
 static void link_started(void) { post(EV_STARTED); }
 static void link_end(void) { post(EV_END); }
 static void link_request(void) { post(EV_PUSH); }
+static void link_reply_text(const char *text) { display_show_text(text); }
 static void link_interrupt(void)
 {
     playback_flush();
+    display_clear_text();
     post(EV_INTERRUPT);
 }
 static void link_volume(int level) { audio_io_set_volume(level); }
@@ -196,6 +199,7 @@ static const lan_link_handlers_t s_handlers = {
     .on_session_started = link_started,
     .on_session_end = link_end,
     .on_session_request = link_request,
+    .on_reply_text = link_reply_text,
     .on_interrupt = link_interrupt,
     .on_volume = link_volume,
     .on_audio = link_audio,

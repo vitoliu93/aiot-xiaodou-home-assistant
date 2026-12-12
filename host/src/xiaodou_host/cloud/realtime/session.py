@@ -125,6 +125,8 @@ class RealtimeSession:
             while self._responses_started == responses and time.monotonic() < start_by and self._interrupts == before:
                 await asyncio.sleep(0.05)
             started = self._responses_started > responses
+            if started and self._interrupts == before:
+                await self._out.put(CloudEvent("text", text))
             while self.speaking and self._interrupts == before and not self._closed.is_set():
                 await asyncio.sleep(0.2)
             ok = started and self._interrupts == before and not self._closed.is_set()
@@ -223,7 +225,10 @@ class RealtimeSession:
             self._user_done_at = time.monotonic()
             self._emit("user.text", text=msg.get("transcript") or msg.get("text") or "")
         elif t == "response.output_text.done":
-            self._emit("assistant.text", text=msg.get("text") or "")
+            text = msg.get("text") or ""
+            self._emit("assistant.text", text=text)
+            if text and self.speaking:  # a reply cut off before its text arrived is not shown
+                await self._out.put(CloudEvent("text", text))
         elif t == "response.function_call_arguments.done":
             asyncio.create_task(self._run_tools(msg))
         elif t == "error":

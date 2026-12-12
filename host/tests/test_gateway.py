@@ -120,6 +120,8 @@ async def test_cloud_interrupt_and_close_reach_device(gateway):
     async with websockets.connect(url) as ws:
         await ws.send(json.dumps({"type": "session.start", "trigger": "button"}))
         assert (await recv_json(ws))["type"] == "session.started"
+        await clouds[0]._out.put(CloudEvent("text", "北京晴。"))
+        assert await recv_json(ws) == {"type": "reply.text", "text": "北京晴。"}
         await clouds[0]._out.put(CloudEvent("interrupted"))
         assert await recv_json(ws) == {"type": "interrupt"}
         await clouds[0]._out.put(CloudEvent("closed"))

@@ -22,7 +22,8 @@
 | `session.request` | 后台 → 设备 | `reason`：`push` | 后台有话要说（如任务做完），请设备开会话。设备在待机时照常发 `session.start`（`trigger: push`），本地点亮屏幕；不在待机就忽略 |
 | `session.started` | 后台 → 设备 | `session_id` | 云端会话已建立，设备开始上送音频 |
 | `session.end` | 双向 | `reason`：`user` / `idle` / `error` | 结束会话，设备停止上送并回到待机 |
-| `interrupt` | 双向 | — | 判定打断。设备收到后立即冲刷播放缓冲并停止出声 |
+| `interrupt` | 双向 | — | 判定打断。设备收到后立即冲刷播放缓冲并停止出声，并清掉屏幕上的回复文字 |
+| `reply.text` | 后台 → 设备 | `text` | 正在播放的这段回复的文字。设备在屏幕上显示，新的一条覆盖旧的；比一屏长时按朗读速度翻页。回到待机时清掉 |
 | `playback.flushed` | 设备 → 后台 | — | 设备已冲刷完毕 |
 | `volume` | 后台 → 设备 | `level`：0–100 | 调音量 |
 | `ping` / `pong` | 双向 | `ts` | 心跳，每 5 秒一次，15 秒无响应视为断线 |

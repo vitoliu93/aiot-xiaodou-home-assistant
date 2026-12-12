@@ -119,6 +119,9 @@ class DeviceSession:
                     emit("interrupt", session_id=self.session_id, source="cloud")
                     self._flush_downlink()
                     await self.ws.send(protocol.encode("interrupt"))
+                elif item.kind == "text":
+                    emit("display.text", session_id=self.session_id, chars=len(item.text))
+                    await self.ws.send(protocol.encode("reply.text", text=item.text))
                 elif item.kind == "closed" and self.state is State.ACTIVE:
                     asyncio.create_task(self._end("error", notify=True))
                     return

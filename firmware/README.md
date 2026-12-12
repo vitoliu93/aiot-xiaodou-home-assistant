@@ -7,7 +7,7 @@
 - `audio_io`：乐鑫 BSP `esp-box-3` 驱动 ES7210 和 ES8311。采样率 16 kHz。ES7210 以 TDM 输出 4 个 16 位槽，I2S 按 2 个 32 位槽读取。
 - `aec`：ESP-SR AFE，`AFE_TYPE_FD`，AEC 模式 `AEC_MODE_FD_LOW_COST`，开 AGC。输入槽格式默认 `RMNN`：槽 0 是硬件回采参考（ES7210 MIC3），槽 1 和槽 3 是两个麦克风，只用一个。FD 模式收到两路麦克风又关了 SE 时，AFE 不写输出，上行变成满幅噪声。参考通道增益固定 0 dB，跟麦克风一样加 30 dB 会削顶，回声消不掉。同时运行 WakeNet 和 VAD，`AFE_TYPE_FD` 下唤醒正常。
 - `wake`：唤醒词（`wn9s_nihaoxiaozhi`）和 BOX-3 的 BOOT 键（GPIO0）。单击开会话，会话中单击打断，长按结束会话。
-- `display`：屏幕只表示会不会在听。开机把整屏涂成绿色后关背光；唤醒词或 BOOT 键开会话时，设备本地马上开背光，回到待机时关背光。不用 LVGL。
+- `display`：屏幕亮表示在听。唤醒词、BOOT 键或后台 `session.request` 开会话时，设备本地马上开背光，回到待机时关背光并清掉文字。收到 `reply.text` 时在绿底上用黑字显示小豆的回复，比一屏长时按朗读速度翻页，被打断时清掉。字库是 `font24.bin`（24 px，ASCII、GB2312 一级汉字和常用标点，共 3882 个字形，284 KB，放在 flash），由 `tools/gen_font.py` 从 LXGW WenKai Mono Medium（https://github.com/lxgw/LxgwWenKai）渲染生成；缺字留空。原字体按 SIL Open Font License 1.1 发布，许可全文随字库放在 `components/display/OFL.txt`。`font24.bin` 是改动过的点阵版本，不使用原字体的保留名称作为字体名。不用 LVGL：只需要显示文字，自己画省下约 200 KB 固件和 LVGL 的内部 RAM 缓冲。绘制用 4 行一条的 DMA 缓冲（2.5 KB，画完释放），任务栈放在 PSRAM。
 - `playback`：约 1 秒的环形缓冲，攒够 150 ms 才开始播放。`playback_flush()` 清空缓冲并静音功放。
 - `lan_link`：Wi-Fi STA、mDNS 解析、WebSocket 客户端。断线后每 2 秒重连。mDNS 返回多个地址时，优先选和板子同网段的地址（Mac 也会报网桥等网卡的地址）。找不到 AP 时扫描一次，打印附近的 Wi-Fi。
 - `main/session.c`：待机、等待开始、会话中三个状态。上行按 20 ms（640 字节）一帧发送。
