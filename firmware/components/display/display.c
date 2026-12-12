@@ -29,6 +29,8 @@
 #define DOT_R 5
 #define DOT_GAP 22
 #define DOT_MS 400
+#define BIG 4             /* creature scale while waiting for the first words */
+#define SMALL 2           /* creature scale next to the thinking dots */
 #define USER_PREFIX "用户："
 #define REPLY_PREFIX "小豆："
 
@@ -36,12 +38,16 @@ static const char *TAG = "display";
 
 /* font24.bin from tools/gen_font.py: u32 count | u16 codepoint[] | u8 width[] | 72-byte bitmap[] */
 extern const uint8_t font_start[] asm("_binary_font24_bin_start");
+/* creature.bin from tools/gen_creature.py: u8 width | u8 height | u8 frames | 1-bit rows */
+extern const uint8_t creature_start[] asm("_binary_creature_bin_start");
+/* Frame per DOT_MS tick: mostly still, a hop, a blink. */
+static const uint8_t ANIM[] = {0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0};
 
-typedef enum { MSG_TEXT, MSG_USER, MSG_THINKING, MSG_CLEAR } msg_kind_t;
+typedef enum { MSG_TEXT, MSG_USER, MSG_THINKING, MSG_CLEAR, MSG_AWAKE } msg_kind_t;
 typedef struct {
     msg_kind_t kind;
     char *text; /* PSRAM, freed by the display task */
-    bool on;    /* MSG_THINKING */
+    bool on;    /* MSG_THINKING, MSG_AWAKE */
 } msg_t;
 
 static esp_lcd_panel_handle_t s_panel;
@@ -66,6 +72,9 @@ static placed_t *s_placed; /* PSRAM, MAX_CHARS entries: the user's words first, 
 static int s_n_user, s_user_lines; /* the user's words, at most USER_LINES lines at the top */
 static int s_n_reply, s_reply_lines, s_page;
 static int s_dots;                  /* > 0: waiting for an answer, this many dots shown */
+static bool s_awake;                /* the backlight is on: a session runs */
+static int s_tick;                  /* creature animation step */
+static int s_shown = -1;            /* creature scale last logged */
 
 static int glyph_index(uint32_t cp)
 {
@@ -205,11 +214,64 @@ static void paint_rule(uint16_t *strip, int y0)
     }
 }
 
+static int creature_w(void) { return creature_start[0]; }
+static int creature_h(void) { return creature_start[1]; }
+
+/* 0: none, else the scale the creature is drawn at now. */
+static int creature_scale(void)
+{
+    if (!s_awake || s_n_reply) {
+        return 0;
+    }
+    if (s_dots) {
+        return SMALL;
+    }
+    return s_n_user ? 0 : BIG;
+}
+
+static void creature_origin(int scale, int *x, int *y)
+{
+    if (scale == BIG) {
+        *x = (BSP_LCD_H_RES - creature_w() * BIG) / 2;
+        *y = (BSP_LCD_V_RES - creature_h() * BIG) / 2;
+    } else {
+        *x = MARGIN;
+        *y = reply_top();
+    }
+}
+
+static void paint_creature(uint16_t *strip, int y0)
+{
+    int scale = creature_scale();
+    if (!scale) {
+        return;
+    }
+    int w = creature_w(), h = creature_h(), stride = (w + 7) / 8, ox, oy;
+    int frame = ANIM[s_tick % sizeof(ANIM)] % creature_start[2];
+    const uint8_t *bits = creature_start + 3 + (size_t)frame * h * stride;
+    creature_origin(scale, &ox, &oy);
+    for (int r = 0; r < STRIP_ROWS; r++) {
+        int py = (y0 + r - oy) / scale;
+        if (y0 + r < oy || py >= h) {
+            continue;
+        }
+        uint16_t *row = strip + r * BSP_LCD_H_RES + ox;
+        for (int px = 0; px < w; px++) {
+            if (bits[py * stride + px / 8] & (0x80 >> (px % 8))) {
+                for (int k = 0; k < scale; k++) {
+                    row[px * scale + k] = FG;
+                }
+            }
+        }
+    }
+}
+
+/* The dots sit to the right of the small creature, at its middle. */
 static void paint_dots(uint16_t *strip, int y0)
 {
-    int cy = reply_top() + GLYPH / 2;
+    int cy = reply_top() + creature_h() * SMALL / 2;
     for (int d = 0; d < s_dots; d++) {
-        int cx = MARGIN + DOT_R + d * DOT_GAP;
+        int cx = MARGIN + creature_w() * SMALL + DOT_GAP / 2 + DOT_R + d * DOT_GAP;
         for (int r = 0; r < STRIP_ROWS; r++) {
             int dy = y0 + r - cy;
             if (dy < -DOT_R || dy > DOT_R) {
@@ -224,8 +286,8 @@ static void paint_dots(uint16_t *strip, int y0)
     }
 }
 
-/* Draws the whole screen: the user's words, then one page of the reply or the dots. */
-static void draw(void)
+/* Draws rows [ya, yb) of the screen: the user's words, then one page of the reply, or the creature. */
+static void draw_rows(int ya, int yb)
 {
     uint16_t *strip = heap_caps_malloc(BSP_LCD_H_RES * STRIP_ROWS * sizeof(uint16_t), MALLOC_CAP_DMA);
     if (!strip) {
@@ -233,7 +295,7 @@ static void draw(void)
         return;
     }
     int top = reply_top(), per_page = reply_page_lines(), first = s_page * per_page;
-    for (int y0 = 0; y0 < BSP_LCD_V_RES; y0 += STRIP_ROWS) {
+    for (int y0 = ya / STRIP_ROWS * STRIP_ROWS; y0 < yb && y0 < BSP_LCD_V_RES; y0 += STRIP_ROWS) {
         for (int i = 0; i < BSP_LCD_H_RES * STRIP_ROWS; i++) {
             strip[i] = BG;
         }
@@ -246,6 +308,7 @@ static void draw(void)
             }
         }
         paint_rule(strip, y0);
+        paint_creature(strip, y0);
         if (s_dots) {
             paint_dots(strip, y0);
         }
@@ -253,6 +316,27 @@ static void draw(void)
         xSemaphoreTake(s_sent, pdMS_TO_TICKS(100));
     }
     heap_caps_free(strip);
+}
+
+static void draw(void)
+{
+    int scale = creature_scale();
+    if (scale != s_shown) {
+        ESP_LOGI(TAG, "creature: %s", scale == BIG ? "big" : scale == SMALL ? "small, with dots" : "off");
+        s_shown = scale;
+    }
+    draw_rows(0, BSP_LCD_V_RES);
+}
+
+/* An animation tick only repaints the creature's rows. */
+static void draw_tick(void)
+{
+    int scale = creature_scale(), x, y;
+    if (!scale) {
+        return;
+    }
+    creature_origin(scale, &x, &y);
+    draw_rows(y, y + creature_h() * scale);
 }
 
 /* How long the current reply page stays up, or portMAX_DELAY on the last page. */
@@ -274,20 +358,34 @@ static void display_task(void *arg)
 {
     msg_t msg;
     for (;;) {
-        TickType_t wait = s_dots ? pdMS_TO_TICKS(DOT_MS) : page_wait();
+        TickType_t wait = s_dots || creature_scale() ? pdMS_TO_TICKS(DOT_MS) : page_wait();
         if (xQueueReceive(s_queue, &msg, wait) != pdTRUE) {
+            s_tick++;
             if (s_dots) {
                 s_dots = s_dots % 3 + 1;
+                draw_rows(reply_top(), reply_top() + creature_h() * SMALL);
+            } else if (creature_scale()) {
+                draw_tick();
             } else {
                 s_page++;
+                draw();
             }
-            draw();
             continue;
         }
         switch (msg.kind) {
         case MSG_CLEAR:
             s_n_user = s_user_lines = s_n_reply = s_reply_lines = s_page = s_dots = 0;
             break;
+        case MSG_AWAKE:
+            s_awake = msg.on;
+            s_n_user = s_user_lines = s_n_reply = s_reply_lines = s_page = s_dots = s_tick = 0;
+            draw();
+            if (s_awake) {
+                bsp_display_backlight_on(); /* after the first frame, so the creature is there at once */
+            } else {
+                bsp_display_backlight_off();
+            }
+            continue;
         case MSG_USER: /* a new utterance: the old reply goes */
             s_n_user = layout_prefixed(USER_PREFIX, msg.text, 0, true, &s_user_lines);
             s_n_reply = s_reply_lines = s_page = s_dots = 0;
@@ -360,12 +458,7 @@ void display_set_listening(bool on)
     if (!s_ready) {
         return;
     }
-    if (on) {
-        bsp_display_backlight_on();
-    } else {
-        bsp_display_backlight_off();
-        post(MSG_CLEAR, NULL, false);
-    }
+    post(MSG_AWAKE, NULL, on);
 }
 
 static char *copy_text(const char *text)
