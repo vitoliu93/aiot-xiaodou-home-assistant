@@ -32,6 +32,7 @@
 #define TEXT_MAX 1024
 
 static const char *TAG = "lan_link";
+static esp_netif_t *s_sta;
 
 static lan_link_handlers_t s_handlers;
 static EventGroupHandle_t s_events;
@@ -246,9 +247,27 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        wifi_event_sta_disconnected_t *ev = data;
+        ESP_LOGW(TAG, "Wi-Fi disconnected, reason %d", ev->reason);
         xEventGroupClearBits(s_events, WIFI_UP);
+        static bool scanned;
+        if (ev->reason == WIFI_REASON_NO_AP_FOUND && !scanned) {
+            scanned = true;
+            esp_wifi_scan_start(NULL, false);
+        } else {
+            esp_wifi_connect();
+        }
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
+        uint16_t n = 20;
+        static wifi_ap_record_t aps[20];
+        esp_wifi_scan_get_ap_records(&n, aps);
+        for (int i = 0; i < n; i++) {
+            ESP_LOGW(TAG, "visible AP \"%s\" ch %d rssi %d", (char *)aps[i].ssid, aps[i].primary, aps[i].rssi);
+        }
         esp_wifi_connect();
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        ip_event_got_ip_t *ev = data;
+        ESP_LOGI(TAG, "Wi-Fi up, IP " IPSTR, IP2STR(&ev->ip_info.ip));
         xEventGroupSetBits(s_events, WIFI_UP);
     }
 }
@@ -257,7 +276,7 @@ static esp_err_t wifi_start(void)
 {
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
-    esp_netif_create_default_wifi_sta();
+    s_sta = esp_netif_create_default_wifi_sta();
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&init));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL));
@@ -289,11 +308,30 @@ static bool resolve_host(char *ip, size_t ip_len)
     if (n > 6 && !strcmp(name + n - 6, ".local")) {
         name[n - 6] = 0;
     }
-    esp_ip4_addr_t addr;
-    if (mdns_query_a(name, 3000, &addr) != ESP_OK) {
+    /* A Mac answers with every interface address, bridges included. Prefer one on our subnet. */
+    mdns_result_t *results = NULL;
+    if (mdns_query(name, NULL, NULL, MDNS_TYPE_A, 3000, 8, &results) != ESP_OK || !results) {
         return false;
     }
-    snprintf(ip, ip_len, IPSTR, IP2STR(&addr));
+    esp_netif_ip_info_t me = {0};
+    esp_netif_get_ip_info(s_sta, &me);
+    esp_ip4_addr_t pick = {0};
+    for (mdns_result_t *r = results; r; r = r->next) {
+        for (mdns_ip_addr_t *a = r->addr; a; a = a->next) {
+            if (a->addr.type != ESP_IPADDR_TYPE_V4) {
+                continue;
+            }
+            esp_ip4_addr_t v4 = a->addr.u_addr.ip4;
+            if (!pick.addr || (v4.addr & me.netmask.addr) == (me.ip.addr & me.netmask.addr)) {
+                pick = v4;
+            }
+        }
+    }
+    mdns_query_results_free(results);
+    if (!pick.addr) {
+        return false;
+    }
+    snprintf(ip, ip_len, IPSTR, IP2STR(&pick));
     return true;
 }
 
