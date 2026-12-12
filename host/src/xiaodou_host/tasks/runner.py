@@ -17,7 +17,7 @@ DEFAULT_COMMAND = ["claude", "-p", "--output-format", "stream-json", "--verbose"
 PROMPT = """你是家用语音助手「小豆」的后台执行者。用户用语音提出了下面的任务，请独立完成，不要向用户提问；信息不全时按最合理的理解去做，并在结果里说明你的假设。
 
 用户原话：{request}
-
+{context}
 要求：
 - 需要上网时自己搜索和阅读网页；需要保存到 Google Doc 时用 Google Docs / Google Drive 工具新建文档。
 - 当前工作目录是本任务专用目录，临时文件放这里。
@@ -28,6 +28,11 @@ PROMPT = """你是家用语音助手「小豆」的后台执行者。用户用�
 STREAM_LINE_LIMIT = 64 * 1024 * 1024  # stream-json lines carry whole tool results
 
 LINK_RE = re.compile(r"^LINK:\s*(\S+)\s*$", re.M)
+
+
+def prompt(request: str, context: str = "") -> str:
+    extra = f"\n最近的对话和记录（帮你理解原话里的指代，不是新任务）：\n{context}\n" if context else ""
+    return PROMPT.format(request=request, context=extra)
 
 
 def parse_result(text: str) -> tuple[str, str | None]:
@@ -48,9 +53,12 @@ class Runner:
         self.timeout_s = timeout_s
         self.wake = asyncio.Event()
         self.running: set[asyncio.Task] = set()
+        self.contexts: dict[int, str] = {}  # task id -> recent conversation from the tape, for the prompt
 
-    def submit(self, request: str, session_id: str | None = None) -> Task:
+    def submit(self, request: str, session_id: str | None = None, context: str = "") -> Task:
         task = self.store.add(request, session_id)
+        if context:
+            self.contexts[task.id] = context
         self.wake.set()
         return task
 
@@ -100,7 +108,7 @@ class Runner:
 
     async def _exec(self, task: Task, d: Path) -> dict:
         proc = await asyncio.create_subprocess_exec(
-            *self.command, PROMPT.format(request=task.request), cwd=d,
+            *self.command, prompt(task.request, self.contexts.pop(task.id, "")), cwd=d,
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
             limit=STREAM_LINE_LIMIT,
         )

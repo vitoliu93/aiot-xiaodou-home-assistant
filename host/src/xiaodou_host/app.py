@@ -3,6 +3,7 @@ import logging
 from pathlib import Path
 
 from .config import Config
+from .tape import Tape
 from .gateway.server import serve
 from .tasks.frontdesk import FrontDesk
 from .tasks.runner import DEFAULT_COMMAND, Runner
@@ -24,6 +25,7 @@ def data_dir(config: Config) -> Path:
 def build_desk(config: Config) -> FrontDesk:
     t = config.settings.get("tasks", {})
     ark = config.settings.get("ark", {})
+    tp = config.settings.get("tape", {})
     data = data_dir(config)
     store = TaskStore(data / "tasks.db")
     desk: FrontDesk | None = None
@@ -37,7 +39,9 @@ def build_desk(config: Config) -> FrontDesk:
                     max_parallel=int(t.get("max_parallel", 1)), timeout_s=float(t.get("timeout_min", 60)) * 60)
     desk = FrontDesk(store, runner, config.credentials["ark"]["api_key"], ark["model"],
                      ark.get("reasoning_effort", "none"), float(t.get("route_threshold", 0.7)),
-                     push=bool(t.get("push", True)))
+                     push=bool(t.get("push", True)), tape=Tape(data / "tasks.db"),
+                     context_entries=int(tp.get("context_entries", 40)), context_chars=int(tp.get("context_chars", 4000)),
+                     keep_recent=int(tp.get("keep_recent", 10)))
     log.info("task data in %s", data)
     return desk
 

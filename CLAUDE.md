@@ -44,6 +44,8 @@ uv run xiaodou-logs                                    # 最近会话；show <�
 
 **工具以纯函数为中心。** `skills/` 里每个工具注册到 `REGISTRY`（名称、描述、JSON Schema 参数、async 函数），统一经 `skills.call(name, arguments_json)` 调用，异常转成 `{"error": ...}` 回给模型。工具结果要短，会被模型念出来。新增 skill 用同一种注册方式，不另做框架。skill 只给快答模型（`tasks/quick.py`）用；Seeduplex 只挂 `tasks/frontdesk.py` 的 `handle_request` 和 `list_tasks`。
 
+**对话磁带。** `tape.py` 是一条只追加的磁带（`tasks.db` 的 `tape` 表），记录用户和小豆说的话、后台的请求、判定、工具、答案和任务。后台 `handle_request` 从磁带取最后一个锚点之后的记录当上下文；前台开会话时只带最近几轮，写进 `instructions`。见 `docs/architecture.md`「对话磁带」。
+
 **会话日志与遥测。** 各模块用 `telemetry.emit(kind, **data)` 写结构化事件到 `<data_dir>/telemetry.db`，会话录音在 `<data_dir>/sessions/`，见 `docs/architecture.md`「会话日志与遥测」。新增功能要同时加事件，否则线上看不到它的表现。
 
 **局域网协议只写在 `docs/protocol.md`。** 后台 `gateway/protocol.py` 和固件 `lan_link` 都按它实现，改协议先改文档，再同步两端和 `tests/test_protocol.py`。

@@ -5,7 +5,10 @@ import logging
 import time
 from typing import Any
 
+import httpx
+
 from ..skills.registry import Skill
+from ..tape import Tape, back_messages, render, summary_source
 from ..telemetry import current_session, emit
 from . import quick, router
 from .runner import Runner
@@ -18,6 +21,12 @@ ANNOUNCE_RETRY_S = 10
 ACK_WINDOW_S = 300  # an acknowledgement without a task id applies to a task announced this recently
 LIST_LIMIT = 10
 SEARCH_LIMIT = 5
+ARK_URL = "https://ark.cn-beijing.volces.com/api/v3/chat/completions"
+SUMMARY_PROMPT = (
+    "下面是家用语音助手小豆和用户的对话、查询和任务记录。把它压缩成不超过 300 字的中文摘要，给小豆以后接话用。"
+    "保留：用户提过的事和偏好、问过什么、交代过哪些任务和结果、还没办完的事。"
+    "天气、新闻、价格这类会变的数据只记问过什么，不记具体数值。只输出摘要。"
+)
 
 
 def short(text: str, n: int = 20) -> str:
@@ -40,7 +49,9 @@ def announcement(task: Task) -> str:
 
 class FrontDesk:
     def __init__(self, store: TaskStore, runner: Runner, ark_key: str, model: str,
-                 reasoning_effort: str = "none", threshold: float = 0.7, push: bool = True) -> None:
+                 reasoning_effort: str = "none", threshold: float = 0.7, push: bool = True,
+                 tape: Tape | None = None, context_entries: int = 40, context_chars: int = 4000,
+                 keep_recent: int = 10) -> None:
         self.store = store
         self.runner = runner
         self.ark_key = ark_key
@@ -51,23 +62,79 @@ class FrontDesk:
         self.devices: set = set()  # connected DeviceSessions, idle or active, for push
         self.push = push
         self.last_announced: tuple[int, float] | None = None  # (task id, monotonic time of the attempt)
+        self.tape = tape
+        self.context_entries = context_entries  # back-end context budget: entries after the last anchor
+        self.context_chars = context_chars
+        self.keep_recent = keep_recent  # a new anchor leaves this many newest entries outside its summary
+        self._summarizing: asyncio.Task | None = None
+
+    def _record(self, kind: str, text: str = "", **data: Any) -> None:
+        if self.tape:
+            self.tape.append(kind, text, current_session.get(), **data)
+
+    def _context(self) -> tuple[list[dict[str, str]], str]:
+        """Back-end context from the tape: chat messages for Ark and plain text for a task prompt."""
+        if not self.tape:
+            return [], ""
+        anchor, entries, cut = self.tape.window(self.context_entries, self.context_chars)
+        if cut:
+            self._summarize_later()
+        text = "\n".join(c for _, c in (render(e) for e in entries[-10:]))
+        emit("tape.context", entries=len(entries), anchor=anchor.id if anchor else None, cut=cut)
+        return back_messages(anchor, entries), text
+
+    def _summarize_later(self) -> None:
+        if self._summarizing is None or self._summarizing.done():
+            self._summarizing = asyncio.create_task(self._summarize())
+
+    async def _summarize(self) -> None:
+        """Writes an anchor that summarizes everything but the newest entries. Runs outside any request."""
+        anchor, entries = self.tape.since_anchor()
+        fold = entries[:-self.keep_recent] if self.keep_recent else entries
+        if not fold:
+            return
+        t0 = time.monotonic()
+        try:
+            async with httpx.AsyncClient(timeout=60) as c:
+                r = await c.post(ARK_URL, headers={"Authorization": f"Bearer {self.ark_key}"}, json={
+                    "model": self.model, "reasoning_effort": self.reasoning_effort, "max_tokens": 600,
+                    "messages": [{"role": "system", "content": SUMMARY_PROMPT},
+                                 {"role": "user", "content": summary_source(anchor, fold)}]})
+                r.raise_for_status()
+                summary = (r.json()["choices"][0]["message"].get("content") or "").strip()
+        except Exception as e:
+            log.warning("tape summary failed: %s", e)
+            emit("tape.anchor", ok=False, error=f"{type(e).__name__}: {e}"[:300])
+            return
+        if not summary:
+            return
+        aid = self.tape.append("anchor", summary, None, upto=fold[-1].id, entries=len(fold))
+        emit("tape.anchor", ok=True, id=aid, upto=fold[-1].id, entries=len(fold), chars=len(summary),
+             ms=(time.monotonic() - t0) * 1000)
 
     async def handle_request(self, request: str) -> dict[str, Any]:
         t0 = time.monotonic()
         usage: dict = {}
+        history, recent = self._context()
+        self._record("request", request)
         try:
             route, conf, usage = await router.classify(request, self.ark_key, self.threshold)
         except Exception as e:
             log.warning("router failed, treating as complex: %s", e)
             route, conf = "complex", 0.0
         emit("route", request=request, route=route, confidence=conf, ms=(time.monotonic() - t0) * 1000)
+        self._record("route", route, confidence=round(conf, 3))
         if usage:
             emit("usage", source="router", input_tokens=usage.get("input_tokens"), output_tokens=usage.get("output_tokens"),
                  total_tokens=(usage.get("input_tokens") or 0) + (usage.get("output_tokens") or 0))
         if route == "simple":
             t1 = time.monotonic()
-            result = await quick.answer(request, self.ark_key, self.model, self.reasoning_effort)
+            result = await quick.answer(request, self.ark_key, self.model, self.reasoning_effort, history=history)
             kind = "data" if "data" in result else "answer"
+            for name, data in zip(result.get("tools", []), result.get("data", [])):
+                self._record("tool", data, name=name)
+            if kind == "answer":
+                self._record("answer", result["answer"])
             emit("quick", type=kind, ms=(time.monotonic() - t1) * 1000, tools=result.get("tools", []))
             u = result.get("usage") or {}
             if u:
@@ -76,8 +143,9 @@ class FrontDesk:
             if kind == "data":
                 return {"type": "data", "data": result["data"]}
             return {"type": "answer", "answer": result["answer"]}
-        task = self.runner.submit(request, current_session.get())
+        task = self.runner.submit(request, current_session.get(), recent)
         emit("task.submitted", task_id=task.id, request=request)
+        self._record("task.submitted", request, task_id=task.id)
         return {"type": "task", "task_id": task.id, "message": "已记下，交给后台去做，做完会告诉用户。请用一句话告诉用户任务已记下。"}
 
     async def list_tasks(self, keyword: str = "") -> dict[str, Any]:
@@ -137,6 +205,9 @@ class FrontDesk:
         }
 
     async def on_task_finished(self, task: Task) -> None:
+        if self.tape:
+            self.tape.append("task.finished", task.summary or task.error or "", task.session_id, task_id=task.id,
+                             status="完成" if task.status == "done" else "失败", link=task.link)
         for attempt in range(ANNOUNCE_ATTEMPTS):
             if attempt:
                 await asyncio.sleep(ANNOUNCE_RETRY_S)

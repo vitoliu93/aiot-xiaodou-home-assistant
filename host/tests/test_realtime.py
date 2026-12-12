@@ -358,3 +358,20 @@ async def test_interrupt_ends_thinking(duplex, echo_skill):
     await s.interrupt()
     assert drain(s) == [CloudEvent("text", "…", role="thinking"), CloudEvent("text", "", role="thinking")]
     await s.close()
+
+
+async def test_realtime_writes_tape_and_injects_recent_turns(duplex, tmp_path):
+    from xiaodou_host.tape import Tape
+    fake, url = duplex
+    tape = Tape(tmp_path / "tasks.db")
+    tape.append("user", "北京天气怎么样")
+    tape.append("assistant", "北京今天晴")
+    s = RealtimeSession("key", endpoint=url, tape=tape, history_turns=5)
+    await s.start()
+    instructions = fake.received[0]["session"]["instructions"]
+    assert "用户：北京天气怎么样" in instructions and "小豆：北京今天晴" in instructions
+    await s._handle({"type": "conversation.item.input_audio_transcription.completed", "transcript": "那上海呢"})
+    await s._handle({"type": "response.output_audio.started", "response_id": "r1"})
+    await s._handle({"type": "response.output_text.done", "text": "上海多云"})
+    assert [(e.kind, e.text) for e in tape._entries()][-2:] == [("user", "那上海呢"), ("assistant", "上海多云")]
+    await s.close()

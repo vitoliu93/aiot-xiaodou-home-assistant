@@ -21,6 +21,7 @@ import websockets
 from ...audio.resample import Resampler24to16
 from ...clock import today
 from ...skills import REGISTRY, Skill, call
+from ...tape import Tape, front_context
 from ...telemetry import current_session, emit
 from ..base import CloudEvent
 
@@ -45,7 +46,8 @@ THINKING_PCM = Path(__file__).resolve().parents[2] / "assets" / "thinking.pcm"  
 class RealtimeSession:
     def __init__(self, api_key: str, voice: str = "", instructions: str = "", endpoint: str = ENDPOINT,
                  on_event=None, tools: dict[str, Skill] | None = None,
-                 think_prompt_s: float | None = THINK_PROMPT_S) -> None:
+                 think_prompt_s: float | None = THINK_PROMPT_S, tape: Tape | None = None,
+                 history_turns: int = 5) -> None:
         self.api_key = api_key
         self.voice = voice or DEFAULT_VOICE
         self.instructions = instructions or DEFAULT_INSTRUCTIONS
@@ -72,6 +74,8 @@ class RealtimeSession:
         self._closed = asyncio.Event()
         self.dropped_deltas = 0
         self.think_prompt_s = think_prompt_s  # None or 0: never say 「我想一下」
+        self.tape = tape  # what was said goes on it; the last history_turns turns go into the instructions
+        self.history_turns = history_turns
         self._thinking_since: float | None = None  # a tool call started and no answer audio yet
         self._think_said = False
         self._think_is_task = False  # handle_request handed the request to a background task
@@ -83,7 +87,7 @@ class RealtimeSession:
     def _session_body(self) -> dict[str, Any]:
         return {
             "model": MODEL,
-            "instructions": f"{self.instructions}\n现在是 {today()}。",
+            "instructions": f"{self.instructions}\n现在是 {today()}。{front_context(self.tape, self.history_turns)}",
             "audio": {
                 "input": {"format": {"type": "pcm", "rate": 16000}},
                 "output": {"format": {"type": "pcm_s16le", "rate": 24000}, "voice": self.voice},
@@ -139,6 +143,8 @@ class RealtimeSession:
                 await asyncio.sleep(0.2)
             ok = started and self._interrupts == before and not self._closed.is_set()
             self._emit("announce", text=text, ok=ok)
+            if ok:
+                self._record("announce", text)
             return ok
 
     def _busy(self) -> bool:
@@ -240,11 +246,13 @@ class RealtimeSession:
             self._user_done_at = time.monotonic()
             text = msg.get("transcript") or msg.get("text") or ""
             self._emit("user.text", text=text)
+            self._record("user", text)
             if text:
                 await self._out.put(CloudEvent("text", text, role="user"))
         elif t == "response.output_text.done":
             text = msg.get("text") or ""
             self._emit("assistant.text", text=text)
+            self._record("assistant", text)
             if text and self.speaking:  # a reply cut off before its text arrived is not shown
                 await self._out.put(CloudEvent("text", text))
         elif t == "response.function_call_arguments.done":
@@ -312,6 +320,10 @@ class RealtimeSession:
         self._thinking_since = None
         self._emit("thinking.end", reason=reason, ms=ms, said=self._think_said, task=self._think_is_task)
         await self._out.put(CloudEvent("text", "", role="thinking"))
+
+    def _record(self, kind: str, text: str) -> None:
+        if self.tape and text:
+            self.tape.append(kind, text, self.tag)
 
     def _emit(self, kind: str, **data: Any) -> None:
         emit(kind, session_id=self.tag, **data)

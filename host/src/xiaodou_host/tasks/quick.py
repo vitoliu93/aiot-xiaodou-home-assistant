@@ -11,14 +11,23 @@ from ..clock import today
 from ..skills import REGISTRY, call
 
 ARK_URL = "https://ark.cn-beijing.volces.com/api/v3/chat/completions"
-SYSTEM = "你是家用语音助手的后台。需要实时数据时调用工具。直接回答时，答案会被念给用户听：用口语，先给结论，不超过 80 字，不用列表和 Markdown。"
+SYSTEM = (
+    "你是家用语音助手的后台。需要实时数据时调用工具。直接回答时，答案会被念给用户听：用口语，先给结论，不超过 80 字，不用列表和 Markdown。"
+    "前面的历史记录是你和用户之前的对话、查询和任务，用来理解「刚才那个」「那上海呢」这类指代；"
+    "天气、新闻、时间、价格这类会变的事，历史里的答案已经过时，要重新调用工具查，不要照搬。"
+)
+
+
+FRESH = "以上是历史记录。下面是现在的请求：涉及天气、新闻、时间、价格这类会变的数据，必须重新调用工具查，不能用历史里的数值。"
 
 
 async def answer(request: str, api_key: str, model: str, reasoning_effort: str = "none",
-                 client: httpx.AsyncClient | None = None) -> dict[str, Any]:
-    """Returns {"answer": text} or {"data": [tool results]}, plus "usage"."""
+                 client: httpx.AsyncClient | None = None, history: list[dict[str, str]] | None = None) -> dict[str, Any]:
+    """Returns {"answer": text} or {"data": [tool results]}, plus "usage". history: earlier messages from the tape."""
     messages = [
         {"role": "system", "content": f"{SYSTEM}\n现在是 {today()}。"},
+        *(history or []),
+        *([{"role": "system", "content": FRESH}] if history else []),
         {"role": "user", "content": request},
     ]
     body: dict[str, Any] = {"model": model, "messages": messages, "max_tokens": 400, "reasoning_effort": reasoning_effort}

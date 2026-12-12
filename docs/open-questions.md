@@ -6,7 +6,8 @@
 | --- | --- | --- |
 | 合成语音外放插话不打断 | `firmware/`、`cloud/realtime` | 真人对着设备插话时，云端会打断并转写（实测多次，从开口到 `interrupted` 约 1 秒）。Mac 外放的合成语音经设备录下后，云端既不打断也不转写，原因没确定。已排除频谱形状；板子底噪会让干净语音插话失败，但高通或降噪修不好。同一现象下，唤醒后首句约 20% 没被识别。本地 VAD 打断（`CONFIG_XIAODOU_LOCAL_VAD_BARGE_IN`，起播屏蔽 800 ms、持续 250 ms）会被回声残留误触发，默认关闭 |
 | 每轮回复时延 | `cloud/realtime`、`tasks/` | 实测（合成语音）：闲聊约 3 秒。可缓存城市坐标；经济版模型慢的话换 `deepseek-v4-1-flash-261017` |
-| 播报会不会进对话上下文 | `cloud/realtime` | `speech_text_buffer.commit` 能在会话中途念出文字（实测 2.2 秒语音），但用户接着问「详细说说」时模型是否知道播过什么，没验证 |
+| 播报会不会进对话上下文 | `cloud/realtime` | `speech_text_buffer.commit` 能在会话中途念出文字（实测 2.2 秒语音）。播完的播报会写进磁带，下次开会话时在最近几轮里；同一会话里用户接着问「详细说说」时模型是否知道播过什么，没验证 |
+| Seeduplex 历史注入字段 | `cloud/realtime` | 文档里的 `dialog_context` 和 `conversation.item.create`（`type: message`）实测都没让模型记住注入的话，原因没确定（嵌套位置、时间戳单位、`content` 类型都试过几种）。现在改写 `instructions`。`session.id` 续接没试 |
 | 快答时延 | `tasks/` | 实测（天气，分段计时）：判定 0.3–0.7 秒，方舟选工具 1.1 秒，天气接口 1.8 秒（城市经纬度已缓存，同城再问约 0.7 秒）。判定和方舟选工具可以并行，再省约 0.5 秒，代价是复杂任务多一次方舟调用 |
 | 天气工具结果的大小 | `skills/weather.py` | 当前约 150 字节，Seeduplex 的上下文上限 64K tokens，暂不受限 |
 | 设备停麦时的保活 | `cloud/realtime` | 已实现 `mute()`（`input_audio_mute.commit` / `unmute`），设备何时停麦还没定 |

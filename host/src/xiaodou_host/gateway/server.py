@@ -45,7 +45,8 @@ async def serve(config: Config, ready: asyncio.Event | None = None, desk=None, a
     volume = config.settings.get("device", {}).get("volume")
     if volume is not None:
         volume = max(0, min(100, int(volume)))
-    handler = make_handler(lambda: create_session(config, tools), config.session.idle_timeout_s, desk, audio_root,
+    tape = desk.tape if desk else None
+    handler = make_handler(lambda: create_session(config, tools, tape), config.session.idle_timeout_s, desk, audio_root,
                            volume)
     async with websockets.serve(handler, config.gateway.host, config.gateway.port):
         log.info("gateway on ws://%s:%d/device", config.gateway.host, config.gateway.port)

@@ -69,6 +69,32 @@ claude -p --output-format stream-json --verbose --dangerously-skip-permissions <
 
 执行者权限全开，用本机 Claude Code 的 MCP 连接（Google Docs、Google Drive）。流式输出写进 `work/<任务号>/stream.jsonl`。最后的 `result` 事件给出结果：提示词要求它最后写不超过 80 字的口语摘要，有链接时另起一行写 `LINK: <链接>`。超过 `tasks.timeout_min`（默认 60）分钟记为失败。`tasks.claude_model` 指定执行者的模型，默认 `sonnet`。
 
+## 对话磁带
+
+小豆只有一条磁带：`tasks.db` 的 `tape` 表（`tape.py`），所有会话、所有请求都往同一条上追加。表上有触发器，更新和删除都会报错。磁带放在 `tasks.db` 而不是 `telemetry.db`：它是业务数据，要读回给模型；`telemetry.db` 是诊断日志。
+
+每条记录有时间、设备会话号、种类、文字和附加数据。种类：
+
+| 种类 | 谁写 | 内容 |
+| --- | --- | --- |
+| `user` | Seeduplex | 用户说的每句话（云端转写），闲聊也记 |
+| `assistant` | Seeduplex | 小豆的回复文字 |
+| `announce` | Seeduplex | 播完的任务播报；被打断的不记 |
+| `request` | 前台 | `handle_request` 收到的请求 |
+| `route` | 前台 | 难易判定和置信度 |
+| `tool` | 前台 | 快答调用的工具名和结果 |
+| `answer` | 前台 | 快答直接给出的答案 |
+| `task.submitted` / `task.finished` | 前台 | 任务号、请求；做完的摘要或失败原因 |
+| `anchor` | 前台 | 锚点：之前记录的摘要，`data.upto` 是它覆盖到的最后一条 |
+
+**后台（`handle_request`）的上下文** 从磁带组装：取最后一个锚点的摘要，加上它覆盖范围之后的记录，转成方舟的 messages，放在当前请求前面。条数和字数有上限（`tape.context_entries` 默认 40 条，`tape.context_chars` 默认 4000 字，单条截到 300 字），超出时只带最新的那些，同时在请求之外异步调方舟写一个新锚点：把除最新 `tape.keep_recent`（默认 10）条以外的记录压成 300 字以内的摘要。摘要失败或还没写好时，退化成只带最新的若干条，不拖慢当次回答。交给执行者的任务也带上最近 10 条记录，写在 `claude -p` 的提示词里，帮它理解「刚才那个」；执行者仍然是一个任务一个进程。
+
+**前台语音模型** 不读整条磁带。开会话时把最近 `tape.front_turns`（默认 5）轮对话（`user` 配上它后面的 `assistant` / `announce`）写进 `instructions`。关于用户的事实留了接口 `Tape.user_facts()`，现在返回空。
+
+Seeduplex 文档里的两种历史注入实测都不起作用：`session.create` 的 `extension.dialog.dialog_context`（试过秒和毫秒时间戳，也试过放在 `session.dialog` 下），以及 `conversation.item.create` 的 `type: message` 条目（服务端回 `conversation.item.added`，但模型仍说「你没跟我说过」）。写进 `instructions` 实测有效，所以用它。
+
+**时效。** 前台和后台的提示词都写明：天气、新闻、时间、价格这类会变的事，历史里的答案已经过时，要重新查。后台把这句话放在历史之后、当前请求之前；放在开头时，实测模型会照搬半分钟前查到的天气。
+
 ## 结果播报
 
 任务结束后，后台用 `speech_text_buffer.commit` 让 Seeduplex 念一句播报，格式是「你之前让我做的「<请求>」完成了。<摘要>」。
@@ -102,6 +128,7 @@ claude -p --output-format stream-json --verbose --dangerously-skip-permissions <
 | `task.list` | 前台 | `list_tasks` 的关键词和返回的任务号 |
 | `task.acknowledged` | 前台 | 用户表示知道了的任务号，之后不再播报 |
 | `display.text` | 会话 | 下发给设备屏幕的文字字数和角色：`assistant` 回复、`user` 用户的话、`thinking` 等待中的「…」（`reply.text`） |
+| `tape.context` / `tape.anchor` | 前台 | 后台这次带了多少条磁带记录、从哪个锚点起、有没有截掉；新锚点覆盖到哪条、摘要字数、耗时、失败原因 |
 | `thinking.start` / `thinking.say` / `thinking.end` | Seeduplex | 前台调用工具到开始出声回答之间的等待：开始时的工具名；说「我想一下」时已等了多久；结束原因（`answer`、`interrupt`、`closed`）、总时长、说没说、是否转成了后台任务 |
 | `interrupt` | 会话 | 打断来源：`device` 或 `cloud` |
 | `usage` | Seeduplex、System One、快答 | token 用量 |

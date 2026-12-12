@@ -142,7 +142,7 @@ async def test_frontdesk_routes(store, tmp_path, monkeypatch):
     async def classify(req, key, threshold):
         return ("simple", 0.99, {}) if "天气" in req else ("complex", 0.99, {})
 
-    async def answer(req, key, model, effort):
+    async def answer(req, key, model, effort, history=None):
         return {"data": ["晴"]} if "北京" in req else {"answer": "好"}
     monkeypatch.setattr(fd_mod.router, "classify", classify)
     monkeypatch.setattr(fd_mod.quick, "answer", answer)
