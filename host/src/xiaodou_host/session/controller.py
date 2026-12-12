@@ -204,5 +204,15 @@ class DeviceSession:
             self.last_activity = max(self.last_activity, time.monotonic())
         return ok
 
+    async def request_session(self, reason: str) -> bool:
+        """Ask the device to open a session, as if the user woke it. The device answers with session.start."""
+        if self.state is not State.IDLE:
+            return False
+        try:
+            await self.ws.send(protocol.encode("session.request", reason=reason))
+        except Exception:
+            return False
+        return True
+
     async def shutdown(self) -> None:
         await self._end("error", notify=False)

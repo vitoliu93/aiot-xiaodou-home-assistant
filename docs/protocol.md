@@ -18,7 +18,8 @@
 | type | 方向 | 字段 | 含义 |
 | --- | --- | --- | --- |
 | `hello` | 设备 → 后台 | `device_id`、`fw_version`、`reset_reason` | 连上后第一条消息。`reset_reason` 是 `esp_reset_reason()` 的名字，如 `poweron`、`ext`、`sw`、`panic`、`brownout` |
-| `session.start` | 设备 → 后台 | `trigger`：`button` / `wake` | 唤醒或按键开门，请求开会话 |
+| `session.start` | 设备 → 后台 | `trigger`：`button` / `wake` / `push` | 唤醒或按键开门，请求开会话。`push` 表示应后台的 `session.request` 开的会话 |
+| `session.request` | 后台 → 设备 | `reason`：`push` | 后台有话要说（如任务做完），请设备开会话。设备在待机时照常发 `session.start`（`trigger: push`），本地点亮屏幕；不在待机就忽略 |
 | `session.started` | 后台 → 设备 | `session_id` | 云端会话已建立，设备开始上送音频 |
 | `session.end` | 双向 | `reason`：`user` / `idle` / `error` | 结束会话，设备停止上送并回到待机 |
 | `interrupt` | 双向 | — | 判定打断。设备收到后立即冲刷播放缓冲并停止出声 |

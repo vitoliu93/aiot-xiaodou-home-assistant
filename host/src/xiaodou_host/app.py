@@ -36,7 +36,8 @@ def build_desk(config: Config) -> FrontDesk:
     runner = Runner(store, data / "work", on_finished, command=command,
                     max_parallel=int(t.get("max_parallel", 1)), timeout_s=float(t.get("timeout_min", 60)) * 60)
     desk = FrontDesk(store, runner, config.credentials["ark"]["api_key"], ark["model"],
-                     ark.get("reasoning_effort", "none"), float(t.get("route_threshold", 0.7)))
+                     ark.get("reasoning_effort", "none"), float(t.get("route_threshold", 0.7)),
+                     push=bool(t.get("push", True)))
     log.info("task data in %s", data)
     return desk
 

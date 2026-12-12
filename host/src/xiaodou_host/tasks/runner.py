@@ -49,8 +49,8 @@ class Runner:
         self.wake = asyncio.Event()
         self.running: set[asyncio.Task] = set()
 
-    def submit(self, request: str) -> Task:
-        task = self.store.add(request)
+    def submit(self, request: str, session_id: str | None = None) -> Task:
+        task = self.store.add(request, session_id)
         self.wake.set()
         return task
 

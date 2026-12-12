@@ -31,7 +31,9 @@ DEFAULT_VOICE = "zh_female_vv_uranus_bigtts"
 DEFAULT_INSTRUCTIONS = (
     "你是小豆，一个家用语音助手，负责和用户对话、接收任务。说话简短、口语化。"
     "用户提问或提要求时（查天气、算数、查资料、做事情），调用 handle_request，不要自己编答案；"
-    "用户问之前交代的任务进度时，调用 list_tasks。闲聊、讲故事、出主意直接回答，不要调用工具。"
+    "用户问之前交代的任务进度或结果时，调用 list_tasks，播报过的任务也能查。闲聊、讲故事、出主意直接回答，不要调用工具。"
+    "用户说「好了」「知道了」「OK」「行」这类话时，马上停下，最多回一个短句，不要接着补充或总结；"
+    "如果这时正在播报任务结果，先调用 acknowledge_task。"
 )
 ANNOUNCE_GRACE_S = 1.5  # wait this long after the user stops talking before announcing
 ANNOUNCE_START_TIMEOUT_S = 5  # after a commit, treat as busy until its audio starts, at most this long

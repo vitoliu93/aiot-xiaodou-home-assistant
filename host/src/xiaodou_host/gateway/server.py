@@ -17,6 +17,8 @@ def make_handler(cloud_factory: Callable[[], CloudSession], idle_timeout_s: floa
                  audio_root: Path | None = None):
     async def handle(ws) -> None:
         session = DeviceSession(ws, cloud_factory, idle_timeout_s, desk, audio_root)
+        if desk:
+            desk.devices.add(session)
         try:
             async for frame in ws:
                 if isinstance(frame, bytes):
@@ -31,6 +33,8 @@ def make_handler(cloud_factory: Callable[[], CloudSession], idle_timeout_s: floa
         except websockets.ConnectionClosed:
             pass
         finally:
+            if desk:
+                desk.devices.discard(session)
             await session.shutdown()
 
     return handle

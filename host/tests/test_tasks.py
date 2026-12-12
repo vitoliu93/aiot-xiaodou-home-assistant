@@ -152,7 +152,7 @@ async def test_frontdesk_routes(store, tmp_path, monkeypatch):
     assert r["type"] == "task" and store.get(r["task_id"]).status == "queued"
     tasks = (await desk.list_tasks())["tasks"]
     assert tasks[0]["status"] == "排队中"
-    assert set(desk.tools()) == {"handle_request", "list_tasks"}
+    assert set(desk.tools()) == {"handle_request", "list_tasks", "acknowledge_task"}
 
 
 async def test_frontdesk_router_error_goes_complex(store, tmp_path, monkeypatch):
@@ -197,3 +197,133 @@ async def test_frontdesk_announces(store, tmp_path, monkeypatch):
     f = store.add("x")
     store.fail(f.id, "超时")
     assert "没做成：超时" in announcement(store.get(f.id))
+
+
+async def test_list_tasks_keyword_and_announced(store, tmp_path):
+    desk = FrontDesk(store, Runner(store, tmp_path / "w", lambda t: None), "k", "m")
+    a = store.add("查询我的日报是否已写")
+    store.finish(a.id, "今天的日报已经写了。", None)
+    store.mark_announced(a.id)
+    b = store.add("整理 HN 新闻")
+    store.finish(b.id, "整理好了 5 条。", None)
+    found = (await desk.list_tasks("日报"))["tasks"]
+    assert [t["id"] for t in found] == [a.id]
+    assert found[0]["summary"] == "今天的日报已经写了。" and found[0]["finished"].startswith("今天")
+    assert [t["id"] for t in (await desk.list_tasks("5 条"))["tasks"]] == [b.id]  # summary matches too
+    assert (await desk.list_tasks("天气"))["tasks"] == []
+    for i in range(12):
+        store.add(f"任务 {i}")
+    assert len((await desk.list_tasks())["tasks"]) == fd_mod.LIST_LIMIT
+
+
+class Interrupted(FakeDeviceSession):
+    """Announcement cut off by the user; optionally the model then calls acknowledge_task."""
+    def __init__(self, desk=None):
+        super().__init__(ok=False)
+        self.desk = desk
+
+    async def announce(self, text):
+        self.said.append(text)
+        if self.desk:
+            await self.desk.acknowledge_task()
+        return False
+
+
+async def test_interrupt_with_ack_is_not_replayed(store, tmp_path, monkeypatch):
+    monkeypatch.setattr(fd_mod, "ANNOUNCE_RETRY_S", 0)
+    desk = FrontDesk(store, Runner(store, tmp_path / "w", lambda t: None), "k", "m")
+    t = store.add("查日报")
+    store.finish(t.id, "写了。", None)
+    s = Interrupted(desk)
+    desk.sessions.add(s)
+    await desk.on_task_finished(store.get(t.id))
+    assert len(s.said) == 1 and store.unannounced() == []
+    assert store.get(t.id).status == "done" and store.get(t.id).acknowledged_at
+    nxt = FakeDeviceSession()
+    await desk.announce_pending(nxt)
+    assert nxt.said == []
+    assert (await desk.list_tasks("日报"))["tasks"][0]["summary"] == "写了。"
+
+
+async def test_interrupt_without_ack_is_replayed(store, tmp_path, monkeypatch):
+    monkeypatch.setattr(fd_mod, "ANNOUNCE_RETRY_S", 0)
+    desk = FrontDesk(store, Runner(store, tmp_path / "w", lambda t: None), "k", "m")
+    t = store.add("查日报")
+    store.finish(t.id, "写了。", None)
+    desk.sessions.add(Interrupted())
+    await desk.on_task_finished(store.get(t.id))
+    assert [x.id for x in store.unannounced()] == [t.id]
+    nxt = FakeDeviceSession()
+    await desk.announce_pending(nxt)
+    assert "写了" in nxt.said[0] and store.unannounced() == []
+
+
+async def test_ack_without_recent_announcement(store, tmp_path):
+    desk = FrontDesk(store, Runner(store, tmp_path / "w", lambda t: None), "k", "m")
+    assert (await desk.acknowledge_task())["ok"] is False
+
+
+class FakeDevice:
+    def __init__(self, idle=True):
+        self.idle = idle
+        self.requests = []
+        self.device = {"device_id": "d1"}
+
+    async def request_session(self, reason):
+        self.requests.append(reason)
+        return self.idle
+
+
+async def test_push_when_device_idle(store, tmp_path):
+    desk = FrontDesk(store, Runner(store, tmp_path / "w", lambda t: None), "k", "m")
+    t = store.add("x")
+    store.finish(t.id, "好了", None)
+    dev = FakeDevice()
+    desk.devices.add(dev)
+    await desk.on_task_finished(store.get(t.id))
+    assert dev.requests == ["push"] and store.unannounced()  # the pushed session announces it
+
+
+async def test_push_in_session_announces_directly(store, tmp_path):
+    desk = FrontDesk(store, Runner(store, tmp_path / "w", lambda t: None), "k", "m")
+    t = store.add("x")
+    store.finish(t.id, "好了", None)
+    dev, s = FakeDevice(idle=False), FakeDeviceSession()
+    desk.devices.add(dev)
+    desk.sessions.add(s)
+    await desk.on_task_finished(store.get(t.id))
+    assert dev.requests == [] and s.said and store.unannounced() == []
+
+
+async def test_push_offline_or_disabled_waits(store, tmp_path):
+    t = store.add("x")
+    store.finish(t.id, "好了", None)
+    desk = FrontDesk(store, Runner(store, tmp_path / "w", lambda t: None), "k", "m")
+    await desk.on_task_finished(store.get(t.id))  # no device connected
+    off = FrontDesk(store, Runner(store, tmp_path / "w", lambda t: None), "k", "m", push=False)
+    dev = FakeDevice()
+    off.devices.add(dev)
+    await off.on_task_finished(store.get(t.id))
+    assert dev.requests == [] and [x.id for x in store.unannounced()] == [t.id]
+
+
+def test_old_database_is_migrated(tmp_path):
+    import sqlite3
+    path = tmp_path / "tasks.db"
+    old = sqlite3.connect(path)
+    old.execute("""create table tasks (id integer primary key autoincrement, request text not null,
+        status text not null default 'queued', created_at real not null, started_at real, finished_at real,
+        summary text, link text, error text, announced integer not null default 0)""")
+    old.execute("insert into tasks (request, status, created_at, summary, announced) values ('查日报', 'done', 1, '写了', 1)")
+    old.commit()
+    old.close()
+    s = TaskStore(path)
+    t = s.get(1)
+    assert t.request == "查日报" and t.summary == "写了" and t.session_id is None and t.acknowledged_at is None
+    assert s.add("新任务", "abc").session_id == "abc"
+
+
+def test_search_loose_keyword(store):
+    t = store.add("查询我的日报是否已写")
+    store.add("整理 HN 新闻")
+    assert [x.id for x in store.search("日报写没写")] == [t.id]

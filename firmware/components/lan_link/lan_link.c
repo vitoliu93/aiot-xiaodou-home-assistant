@@ -176,6 +176,8 @@ static void handle_control(const char *json, int len)
         if (s_handlers.on_session_started) s_handlers.on_session_started();
     } else if (!strcmp(t, "session.end")) {
         if (s_handlers.on_session_end) s_handlers.on_session_end();
+    } else if (!strcmp(t, "session.request")) {
+        if (s_handlers.on_session_request) s_handlers.on_session_request();
     } else if (!strcmp(t, "interrupt")) {
         if (s_handlers.on_interrupt) s_handlers.on_interrupt();
     } else if (!strcmp(t, "volume")) {

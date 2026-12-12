@@ -51,11 +51,11 @@ def cmd_list(store: TelemetryStore, limit: int) -> None:
     if not rows:
         print("还没有会话记录。")
         return
-    print(f"{'会话':<10}{'开始':<16}{'时长':>7}{'轮数':>5}{'时延中位':>9}{'打断':>5}{'任务':>5}  结束原因")
+    print(f"{'会话':<10}{'开始':<16}{'时长':>7}{'轮数':>5}{'时延中位':>9}{'打断':>5}{'任务':>5}  {'触发':<7}结束原因")
     for s in rows:
         m = session_summary(s, store.events(session_id=s["id"]))
         print(f"{s['id'][:8]:<10}{m['started']:<16}{m['duration_s']:>6.0f}s{m['turns']:>5}{fmt_s(m['latency_p50']):>9}"
-              f"{m['interrupts']:>5}{m['tasks']:>5}  {m['end_reason']}")
+              f"{m['interrupts']:>5}{m['tasks']:>5}  {s.get('trigger') or '-':<7}{m['end_reason']}")
 
 
 def cmd_show(store: TelemetryStore, prefix: str) -> int:

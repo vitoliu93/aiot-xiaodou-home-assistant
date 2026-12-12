@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from xiaodou_host.gateway import protocol
@@ -19,3 +21,8 @@ def test_unknown_type():
 
 def test_weather_registered():
     assert "get_current_weather" in REGISTRY
+
+
+def test_session_request_and_push_trigger():
+    assert json.loads(protocol.encode("session.request", reason="push")) == {"type": "session.request", "reason": "push"}
+    assert protocol.decode('{"type": "session.start", "trigger": "push"}')["trigger"] == "push"

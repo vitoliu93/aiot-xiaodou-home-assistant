@@ -32,6 +32,7 @@ tasks:
   max_parallel: 1          # 同时运行的执行者数
   timeout_min: 60          # 单个任务的时限
   claude_model: sonnet     # 执行者用的模型；留空用 Claude Code 默认
+  push: true               # 任务做完时设备在待机，就让设备自己开会话播报
 
 weather:
   provider: open-meteo # 不需要密钥

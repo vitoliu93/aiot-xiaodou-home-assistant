@@ -195,3 +195,19 @@ async def test_interrupt_drops_queued_downlink(gateway):
         await ws.send(json.dumps({"type": "interrupt"}))
         after, _ = await recv_audio(ws, 0.5)
         assert len(before) >= 10 and len(after) <= 3
+
+
+async def test_request_session_only_when_idle():
+    from xiaodou_host.session.controller import DeviceSession
+    from xiaodou_host.session.state import Event
+
+    class WS:
+        sent = []
+
+        async def send(self, m):
+            self.sent.append(m)
+    s = DeviceSession(WS(), lambda: None, 30)
+    assert await s.request_session("push")
+    assert json.loads(WS.sent[-1]) == {"type": "session.request", "reason": "push"}
+    s.machine.fire(Event.START)
+    assert not await s.request_session("push")

@@ -18,6 +18,7 @@
 typedef enum {
     EV_WORD,
     EV_CLICK,
+    EV_PUSH,
     EV_LONG,
     EV_SPEECH,
     EV_LINK_UP,
@@ -115,15 +116,17 @@ static void handle(event_t ev)
     switch (ev) {
     case EV_WORD:
     case EV_CLICK:
+    case EV_PUSH:
         if (s_state == STATE_STANDBY) {
-            if (lan_link_send_session_start(ev == EV_WORD ? "wake" : "button") == ESP_OK) {
+            const char *trigger = ev == EV_WORD ? "wake" : ev == EV_CLICK ? "button" : "push";
+            if (lan_link_send_session_start(trigger) == ESP_OK) {
                 s_state = STATE_STARTING;
                 display_set_listening(true);
                 if (ev == EV_CLICK) {
                     atomic_fetch_add_explicit(&s_button_count, 1, memory_order_relaxed);
                 }
             }
-        } else if (s_state == STATE_ACTIVE) {
+        } else if (s_state == STATE_ACTIVE && ev != EV_PUSH) {
             barge_in();
         }
         break;
@@ -178,6 +181,7 @@ static void link_connected(void) { post(EV_LINK_UP); }
 static void link_disconnected(void) { post(EV_LINK_DOWN); }
 static void link_started(void) { post(EV_STARTED); }
 static void link_end(void) { post(EV_END); }
+static void link_request(void) { post(EV_PUSH); }
 static void link_interrupt(void)
 {
     playback_flush();
@@ -191,6 +195,7 @@ static const lan_link_handlers_t s_handlers = {
     .on_disconnected = link_disconnected,
     .on_session_started = link_started,
     .on_session_end = link_end,
+    .on_session_request = link_request,
     .on_interrupt = link_interrupt,
     .on_volume = link_volume,
     .on_audio = link_audio,

@@ -11,3 +11,4 @@
 | 天气工具结果的大小 | `skills/weather.py` | 当前约 150 字节，Seeduplex 的上下文上限 64K tokens，暂不受限 |
 | 设备停麦时的保活 | `cloud/realtime` | 已实现 `mute()`（`input_audio_mute.commit` / `unmute`），设备何时停麦还没定 |
 | AEC 残留回声和打断爆音 | `firmware/` | 已确认槽 0 是 MIC3 回采，播放时上行 RMS 降到 14–150（下行 1900–3200）。残留仍会触发本地 VAD，取消回复后云端曾把残留转写成「北京。」。`playback_flush()` 有没有爆音没验证 |
+| 主动播报的免打扰时段 | `tasks/frontdesk.py`、`config` | 任务做完时设备在待机，后台会让设备自己开会话播报（`tasks.push`，默认开）。夜里或开会时要不要静音、按时段还是按开关，待用户定 |

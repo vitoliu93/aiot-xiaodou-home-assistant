@@ -13,6 +13,7 @@ typedef struct {
     void (*on_disconnected)(void);
     void (*on_session_started)(void);
     void (*on_session_end)(void);
+    void (*on_session_request)(void);
     void (*on_interrupt)(void);
     void (*on_volume)(int level);
     void (*on_audio)(const uint8_t *pcm, size_t len);

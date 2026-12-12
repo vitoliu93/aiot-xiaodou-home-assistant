@@ -98,6 +98,9 @@ claude -p --output-format stream-json --verbose --dangerously-skip-permissions <
 | `route` / `quick` | 前台 | System One 判定结果、置信度、耗时；快答耗时 |
 | `task.submitted` / `started` / `finished` | 前台、调度器 | 任务时长、执行轮数、费用（美元）、链接或错误 |
 | `announce` | Seeduplex | 播报内容、是否完整播完 |
+| `push.request` | 前台 | 任务做完时没有会话，请待机的设备开会话（`session.start` 的触发方式是 `push`） |
+| `task.list` | 前台 | `list_tasks` 的关键词和返回的任务号 |
+| `task.acknowledged` | 前台 | 用户表示知道了的任务号，之后不再播报 |
 | `interrupt` | 会话 | 打断来源：`device` 或 `cloud` |
 | `usage` | Seeduplex、System One、快答 | token 用量 |
 | `cloud.error` | Seeduplex | 云端错误 |
