@@ -23,6 +23,9 @@ ark:
 
 data_dir: ~/.local/share/xiaodou   # 任务库、执行者工作目录、事件库 telemetry.db、会话录音
 
+device:
+  volume: 85               # 喇叭音量 0–100，设备每次连上后下发；删掉这项就用固件默认值
+
 telemetry:
   record_audio: true       # 每次会话录 up.wav（设备上送）和 down.wav（下发播放）
   retention_days: 30       # 录音保留天数

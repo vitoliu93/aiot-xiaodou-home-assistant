@@ -18,8 +18,8 @@ async def gateway():
         clouds.append(FakeCloudSession())
         return clouds[-1]
 
-    async def start(idle_timeout_s=30.0, desk=None):
-        server = await websockets.serve(make_handler(factory, idle_timeout_s, desk), "127.0.0.1", 0)
+    async def start(idle_timeout_s=30.0, desk=None, volume=None):
+        server = await websockets.serve(make_handler(factory, idle_timeout_s, desk, volume=volume), "127.0.0.1", 0)
         port = server.sockets[0].getsockname()[1]
         servers.append(server)
         return f"ws://127.0.0.1:{port}/device", clouds
@@ -213,3 +213,18 @@ async def test_request_session_only_when_idle():
     assert json.loads(WS.sent[-1]) == {"type": "session.request", "reason": "push"}
     s.machine.fire(Event.START)
     assert not await s.request_session("push")
+
+
+async def test_volume_sent_after_hello(gateway):
+    url, _ = await gateway(volume=85)
+    async with websockets.connect(url) as ws:
+        await ws.send(json.dumps({"type": "hello", "device_id": "t", "fw_version": "0"}))
+        assert await recv_json(ws) == {"type": "volume", "level": 85}
+
+
+async def test_no_volume_without_config(gateway):
+    url, _ = await gateway()
+    async with websockets.connect(url) as ws:
+        await ws.send(json.dumps({"type": "hello", "device_id": "t", "fw_version": "0"}))
+        await ws.send(json.dumps({"type": "ping", "ts": 1}))
+        assert await recv_json(ws) == {"type": "pong", "ts": 1}

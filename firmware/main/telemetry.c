@@ -1,6 +1,7 @@
 #include "telemetry.h"
 
 #include <stdio.h>
+#include "aec.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -17,7 +18,7 @@ void telemetry_send(void)
     if (!lan_link_connected()) {
         return;
     }
-    char msg[448];
+    char msg[576];
     size_t n = 0;
     n += snprintf(msg + n, sizeof(msg) - n, "{\"type\":\"telemetry\",\"uptime_s\":%lld",
                   (long long)(esp_timer_get_time() / 1000000));
@@ -41,6 +42,12 @@ void telemetry_send(void)
                   (unsigned)wake_count(), (unsigned)session_button_count(), (unsigned)pb.underruns,
                   (unsigned)pb.overflows, (unsigned)pb.buffer_ms, (unsigned)session_uplink_dropped(),
                   (unsigned)lan_link_reconnects());
+    aec_levels_t lv;
+    aec_take_levels(&lv);
+    n -= 1;
+    n += snprintf(msg + n, sizeof(msg) - n,
+                  ",\"ref_peak\":%d,\"ref_rms\":%d,\"mic_peak\":%d,\"ref_clipped\":%u,\"mic_clipped\":%u}",
+                  lv.ref_peak, lv.ref_rms, lv.mic_peak, (unsigned)lv.ref_clipped, (unsigned)lv.mic_clipped);
     if (n < sizeof(msg)) {
         lan_link_send_telemetry(msg);
     }
@@ -56,5 +63,5 @@ static void telemetry_task(void *arg)
 
 void telemetry_init(void)
 {
-    xTaskCreate(telemetry_task, "telemetry", 3072, NULL, 3, NULL);
+    xTaskCreate(telemetry_task, "telemetry", 4096, NULL, 3, NULL);
 }

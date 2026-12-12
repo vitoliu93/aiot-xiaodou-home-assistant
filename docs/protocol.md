@@ -25,7 +25,7 @@
 | `interrupt` | 双向 | — | 判定打断。设备收到后立即冲刷播放缓冲并停止出声，并清掉屏幕上的回复文字 |
 | `reply.text` | 后台 → 设备 | `text` | 正在播放的这段回复的文字。设备在屏幕上显示，新的一条覆盖旧的；比一屏长时按朗读速度翻页。回到待机时清掉 |
 | `playback.flushed` | 设备 → 后台 | — | 设备已冲刷完毕 |
-| `volume` | 后台 → 设备 | `level`：0–100 | 调音量 |
+| `volume` | 后台 → 设备 | `level`：0–100 | 调音量。后台收到 `hello` 后按配置 `device.volume` 下发一次 |
 | `ping` / `pong` | 双向 | `ts` | 心跳，每 5 秒一次，15 秒无响应视为断线 |
 | `error` | 双向 | `code`、`message` | 错误通知 |
 | `telemetry` | 设备 → 后台 | 见下文 | 设备状态。连接期间每 10 秒一次，会话结束时补发一次 |
@@ -47,6 +47,9 @@
 | `playback_buffer_ms` | int | 当前播放缓冲里的音频时长 |
 | `uplink_dropped_frames` | int | 上行帧因发送阻塞被丢弃的次数 |
 | `ws_reconnects` | int | WebSocket 重连次数 |
+| `ref_peak` / `mic_peak` | int | 上次遥测以来回采通道 / 麦克风通道的峰值（AEC 之前，满幅 32767） |
+| `ref_rms` | int | 上次遥测以来喇叭播放期间回采通道的 RMS；没播放为 0 |
+| `ref_clipped` / `mic_clipped` | int | 回采通道 / 麦克风通道幅度 ≥ 32000 的采样数，说明削顶 |
 
 ## 规则
 

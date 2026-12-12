@@ -28,8 +28,9 @@ def is_voiced(pcm: bytes) -> bool:
 
 class DeviceSession:
     def __init__(self, ws, cloud_factory: Callable[[], CloudSession], idle_timeout_s: float, desk=None,
-                 audio_root: Path | None = None) -> None:
+                 audio_root: Path | None = None, volume: int | None = None) -> None:
         self.ws = ws
+        self.volume = volume  # speaker volume 0-100 sent after hello; None: keep the device default
         self.cloud_factory = cloud_factory
         self.idle_timeout_s = idle_timeout_s
         self.machine = SessionMachine()
@@ -57,6 +58,9 @@ class DeviceSession:
         elif t == "hello":
             self.device = {k: msg.get(k) for k in ("device_id", "fw_version") if msg.get(k)}
             emit("device.hello", **{k: v for k, v in msg.items() if k != "type"})
+            if self.volume is not None:
+                await self.ws.send(protocol.encode("volume", level=self.volume))
+                emit("device.volume", device_id=self.device.get("device_id"), level=self.volume)
         elif t == "telemetry":
             sid = self.session_id if self.state is State.ACTIVE else None
             emit("device.telemetry", session_id=sid, device_id=self.device.get("device_id"),

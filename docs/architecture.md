@@ -105,7 +105,8 @@ claude -p --output-format stream-json --verbose --dangerously-skip-permissions <
 | `interrupt` | 会话 | 打断来源：`device` 或 `cloud` |
 | `usage` | Seeduplex、System One、快答 | token 用量 |
 | `cloud.error` | Seeduplex | 云端错误 |
-| `device.hello` / `device.telemetry` | 设备 | 固件版本、重启原因、信号、内存、播放欠载等，字段见 [protocol.md](protocol.md) |
+| `device.hello` / `device.telemetry` | 设备 | 固件版本、重启原因、信号、内存、播放欠载、回采和麦克风电平等，字段见 [protocol.md](protocol.md) |
+| `device.volume` | 网关 | 设备连上后下发的喇叭音量 |
 
 查看用 `xiaodou-logs`（在 `host/` 下 `uv run xiaodou-logs`）：不带参数列最近会话；`show <会话号前缀>` 按时间线显示一次会话、每轮时延和录音路径；`stats --days N` 按天统计时延、判定分布、任务费用、token 和设备计数。
 

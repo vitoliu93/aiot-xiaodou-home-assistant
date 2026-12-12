@@ -33,7 +33,7 @@ menu "Xiaodou"
 
     config XIAODOU_DEFAULT_VOLUME
         int "Default speaker volume (0-100)"
-        default 70
+        default 85
         range 0 100
 
     config XIAODOU_PLAYBACK_BUFFER_MS
