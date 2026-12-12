@@ -3,6 +3,7 @@
 #include <stdatomic.h>
 #include <string.h>
 #include "audio_io.h"
+#include "display.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -43,7 +44,7 @@ static atomic_uint s_uplink_dropped;
 static int16_t s_frame[UPLINK_SAMPLES];
 static int s_frame_fill;
 #ifdef CONFIG_XIAODOU_LOCAL_VAD_BARGE_IN
-static bool s_prev_speech;
+static int s_speech_ms;
 #endif
 
 static void post(event_t ev)
@@ -61,10 +62,17 @@ void session_on_audio_frame(const aec_frame_t *frame)
     wake_process(frame);
 
 #ifdef CONFIG_XIAODOU_LOCAL_VAD_BARGE_IN
-    if (frame->speech && !s_prev_speech && s_uplink_on) {
-        post(EV_SPEECH);
+    /* Echo leaks while the AEC converges at the start of a reply, so ignore speech then,
+     * and ask for a short run of speech before cutting the reply. */
+    int frame_ms = frame->samples * 1000 / AUDIO_IO_SAMPLE_RATE;
+    if (frame->speech && s_uplink_on && playback_playing_ms() >= CONFIG_XIAODOU_BARGE_IN_MASK_MS) {
+        s_speech_ms += frame_ms;
+        if (s_speech_ms >= CONFIG_XIAODOU_BARGE_IN_SPEECH_MS && s_speech_ms - frame_ms < CONFIG_XIAODOU_BARGE_IN_SPEECH_MS) {
+            post(EV_SPEECH);
+        }
+    } else {
+        s_speech_ms = 0;
     }
-    s_prev_speech = frame->speech;
 #endif
 
     if (!s_uplink_on) {
@@ -93,6 +101,7 @@ static void enter_standby(void)
 {
     s_state = STATE_STANDBY;
     s_uplink_on = false;
+    display_set_listening(false);
 }
 
 static void barge_in(void)
@@ -109,6 +118,7 @@ static void handle(event_t ev)
         if (s_state == STATE_STANDBY) {
             if (lan_link_send_session_start(ev == EV_WORD ? "wake" : "button") == ESP_OK) {
                 s_state = STATE_STARTING;
+                display_set_listening(true);
                 if (ev == EV_CLICK) {
                     atomic_fetch_add_explicit(&s_button_count, 1, memory_order_relaxed);
                 }

@@ -23,5 +23,8 @@ typedef struct {
 
 void playback_get_stats(playback_stats_t *out);
 
+/* How long the speaker has played without running dry; 0 when idle. */
+uint32_t playback_playing_ms(void);
+
 /* True while audio is queued or playing. */
 bool playback_active(void);

@@ -20,10 +20,11 @@ menu "Xiaodou"
 
     config XIAODOU_AFE_INPUT_FORMAT
         string "AFE input channel format"
-        default "RMNM"
+        default "RMNN"
         help
             One letter per ES7210 TDM slot: M microphone, R playback reference, N unused.
-            Must have four letters.
+            Must have four letters. Use one M: AFE_TYPE_FD with two mics and SE off
+            writes no output.
 
     config XIAODOU_MIC_GAIN_DB
         int "Microphone gain (dB)"
@@ -48,5 +49,15 @@ menu "Xiaodou"
         default n
         help
             Only useful when AEC removes the speaker sound well. The button always interrupts.
+
+    config XIAODOU_BARGE_IN_MASK_MS
+        int "Ignore speech this long after a reply starts playing (ms)"
+        depends on XIAODOU_LOCAL_VAD_BARGE_IN
+        default 800
+
+    config XIAODOU_BARGE_IN_SPEECH_MS
+        int "Speech needed before the local VAD interrupts (ms)"
+        depends on XIAODOU_LOCAL_VAD_BARGE_IN
+        default 250
 
 endmenu

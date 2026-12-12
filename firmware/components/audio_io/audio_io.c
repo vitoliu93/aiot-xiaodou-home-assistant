@@ -1,6 +1,7 @@
 #include "audio_io.h"
 
 #include "bsp/esp-box-3.h"
+#include "driver/gpio.h"
 #include "driver/i2s_std.h"
 #include "esp_codec_dev.h"
 #include "esp_codec_dev_defaults.h"
@@ -84,12 +85,34 @@ esp_err_t audio_io_init(void)
         return ESP_FAIL;
     }
     esp_codec_dev_set_in_gain(s_mic, (float)CONFIG_XIAODOU_MIC_GAIN_DB);
+    esp_codec_dev_set_in_channel_gain(s_mic, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(2), 0.0f);
     audio_io_set_volume(CONFIG_XIAODOU_DEFAULT_VOLUME);
     return ESP_OK;
 }
 
+/* The mute key cuts power to the ES7210 through logic gates (GPIO1 high = mic on).
+ * The codec loses its registers, so open it again when the mic comes back. */
+static void reopen_mic_after_unmute(void)
+{
+    static int s_last = -1;
+    int level = gpio_get_level(BSP_MUTE_STATUS);
+    if (level == 1 && s_last == 0) {
+        ESP_LOGI(TAG, "mic unmuted, reopening codec");
+        esp_codec_dev_sample_info_t fs = i2s_format();
+        esp_codec_dev_close(s_mic);
+        if (esp_codec_dev_open(s_mic, &fs) == ESP_CODEC_DEV_OK) {
+            esp_codec_dev_set_in_gain(s_mic, (float)CONFIG_XIAODOU_MIC_GAIN_DB);
+            esp_codec_dev_set_in_channel_gain(s_mic, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(2), 0.0f);
+        }
+    } else if (level == 0 && s_last != 0) {
+        ESP_LOGW(TAG, "mic muted by the mute key");
+    }
+    s_last = level;
+}
+
 esp_err_t audio_io_read(int16_t *slots, int frames)
 {
+    reopen_mic_after_unmute();
     int bytes = frames * AUDIO_IO_MIC_SLOTS * (int)sizeof(int16_t);
     return esp_codec_dev_read(s_mic, slots, bytes) == ESP_CODEC_DEV_OK ? ESP_OK : ESP_FAIL;
 }

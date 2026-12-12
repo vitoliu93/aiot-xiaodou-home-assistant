@@ -64,7 +64,7 @@ esp_err_t aec_init(aec_frame_cb_t cb)
     cfg->aec_mode = AEC_MODE_FD_LOW_COST;
     cfg->se_init = false;
     cfg->ns_init = false;
-    cfg->agc_init = false;
+    cfg->agc_init = true;
     cfg->vad_init = true;
     cfg->wakenet_init = true;
     cfg->wakenet_model_name = esp_srmodel_filter(models, ESP_WN_PREFIX, NULL);

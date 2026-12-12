@@ -5,10 +5,11 @@
 ## 模块
 
 - `audio_io`：乐鑫 BSP `esp-box-3` 驱动 ES7210 和 ES8311。采样率 16 kHz。ES7210 以 TDM 输出 4 个 16 位槽，I2S 按 2 个 32 位槽读取。
-- `aec`：ESP-SR AFE，`AFE_TYPE_FD`，AEC 模式 `AEC_MODE_FD_LOW_COST`。输入槽格式默认 `RMNM`：麦克风加硬件回采参考。同时运行 WakeNet 和 VAD。
+- `aec`：ESP-SR AFE，`AFE_TYPE_FD`，AEC 模式 `AEC_MODE_FD_LOW_COST`，开 AGC。输入槽格式默认 `RMNN`：槽 0 是硬件回采参考（ES7210 MIC3），槽 1 和槽 3 是两个麦克风，只用一个。FD 模式收到两路麦克风又关了 SE 时，AFE 不写输出，上行变成满幅噪声。参考通道增益固定 0 dB，跟麦克风一样加 30 dB 会削顶，回声消不掉。同时运行 WakeNet 和 VAD，`AFE_TYPE_FD` 下唤醒正常。
 - `wake`：唤醒词（`wn9s_nihaoxiaozhi`）和 BOX-3 的 BOOT 键（GPIO0）。单击开会话，会话中单击打断，长按结束会话。
+- `display`：屏幕只表示会不会在听。开机把整屏涂成绿色后关背光；唤醒词或 BOOT 键开会话时，设备本地马上开背光，回到待机时关背光。不用 LVGL。
 - `playback`：约 1 秒的环形缓冲，攒够 150 ms 才开始播放。`playback_flush()` 清空缓冲并静音功放。
-- `lan_link`：Wi-Fi STA、mDNS 解析、WebSocket 客户端。断线后每 2 秒重连。
+- `lan_link`：Wi-Fi STA、mDNS 解析、WebSocket 客户端。断线后每 2 秒重连。mDNS 返回多个地址时，优先选和板子同网段的地址（Mac 也会报网桥等网卡的地址）。找不到 AP 时扫描一次，打印附近的 Wi-Fi。
 - `main/session.c`：待机、等待开始、会话中三个状态。上行按 20 ms（640 字节）一帧发送。
 - `main/telemetry.c`：设备会上报遥测，后台用 `xiaodou-logs` 查看。
 

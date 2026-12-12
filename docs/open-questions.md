@@ -4,13 +4,10 @@
 
 | 项 | 影响模块 | 说明 |
 | --- | --- | --- |
-| 云端打断的时延 | `cloud/realtime` | 实测（合成语音）用户插话后约 1.4 秒发出 `interrupt`。设备侧本地 VAD 判定会更快，第 6 步联调时对比 |
+| 合成语音外放插话不打断 | `firmware/`、`cloud/realtime` | 真人对着设备插话时，云端会打断并转写（实测多次，从开口到 `interrupted` 约 1 秒）。Mac 外放的合成语音经设备录下后，云端既不打断也不转写，原因没确定。已排除频谱形状；板子底噪会让干净语音插话失败，但高通或降噪修不好。同一现象下，唤醒后首句约 20% 没被识别。本地 VAD 打断（`CONFIG_XIAODOU_LOCAL_VAD_BARGE_IN`，起播屏蔽 800 ms、持续 250 ms）会被回声残留误触发，默认关闭 |
 | 每轮回复时延 | `cloud/realtime`、`tasks/` | 实测（合成语音）：闲聊约 3 秒。可缓存城市坐标；经济版模型慢的话换 `deepseek-v4-1-flash-261017` |
 | 播报会不会进对话上下文 | `cloud/realtime` | `speech_text_buffer.commit` 能在会话中途念出文字（实测 2.2 秒语音），但用户接着问「详细说说」时模型是否知道播过什么，没验证 |
 | 快答时延 | `tasks/` | 实测（天气，分段计时）：判定 0.3–0.7 秒，方舟选工具 1.1 秒，天气接口 1.8 秒（城市经纬度已缓存，同城再问约 0.7 秒）。判定和方舟选工具可以并行，再省约 0.5 秒，代价是复杂任务多一次方舟调用 |
 | 天气工具结果的大小 | `skills/weather.py` | 当前约 150 字节，Seeduplex 的上下文上限 64K tokens，暂不受限 |
 | 设备停麦时的保活 | `cloud/realtime` | 已实现 `mute()`（`input_audio_mute.commit` / `unmute`），设备何时停麦还没定 |
-| ES7210 的 TDM 槽顺序 | `firmware/components/audio_io`、`aec` | AFE 输入格式按 `RMNM` 写，没有出处。上板看参考通道在哪个槽，错了改 `CONFIG_XIAODOU_AFE_INPUT_FORMAT` |
-| `AFE_TYPE_FD` 能否带 WakeNet | `firmware/components/aec`、`wake` | esp-sr 2.6.2 有 `AFE_TYPE_FD`（全双工）和 `AEC_MODE_FD_LOW_COST`，文档没说能否同时开唤醒。不能的话，唤醒和全双工 AEC 要分开跑 |
-| AEC 实际效果和打断静音延迟 | `firmware/` | MIC3 回采是否就是喇叭输出、延迟是否在滤波器范围内；`playback_flush()` 用 codec 静音盖住 DMA 残留，看有没有爆音 |
-| I2S 32 位立体声 + TDM | `firmware/components/audio_io` | 麦克风和喇叭共用 16 kHz 32 位立体声格式，ES8311 在 32 位字长下能否正常出声 |
+| AEC 残留回声和打断爆音 | `firmware/` | 已确认槽 0 是 MIC3 回采，播放时上行 RMS 降到 14–150（下行 1900–3200）。残留仍会触发本地 VAD，取消回复后云端曾把残留转写成「北京。」。`playback_flush()` 有没有爆音没验证 |

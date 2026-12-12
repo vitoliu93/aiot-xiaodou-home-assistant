@@ -30,7 +30,19 @@ def synth(text: str) -> bytes:
             return w.readframes(w.getnframes())
 
 
-async def main(text: str, out: Path, config_path: Path, wait_s: float, barge: str, barge_at: float, data_dir: str) -> None:
+def wav_slice(spec: str) -> bytes:
+    """path[:start:end] in seconds; the file must be 16 kHz mono int16, like a session up.wav."""
+    path, *rng = spec.split(":")
+    with wave.open(path) as w:
+        pcm = w.readframes(w.getnframes())
+    if rng:
+        a, b = (int(float(x) * 32000) & ~1 for x in rng)
+        pcm = pcm[a:b]
+    return pcm
+
+
+async def main(text: str, out: Path, config_path: Path, wait_s: float, barge: str, barge_at: float, data_dir: str,
+               barge_wav: str = "", barge_cancel: bool = False) -> None:
     config = load_config(config_path)
     config.settings.setdefault("tasks", {})["data_dir"] = data_dir
     desk = build_desk(config)
@@ -59,12 +71,16 @@ async def main(text: str, out: Path, config_path: Path, wait_s: float, barge: st
 
     task = asyncio.create_task(collect())
     speech_end = (FRAME * 25 + len(speech)) / 32000
-    barge_pcm = synth(barge) if barge else b""
+    barge_pcm = wav_slice(barge_wav) if barge_wav else synth(barge) if barge else b""
+    barge = barge or barge_wav
     start = time.monotonic()
     sent, i = 0, 0
     while i < len(stream):
         if barge_pcm and first_audio is not None and time.monotonic() - t0 >= first_audio + barge_at:
             log("barge", barge)
+            if barge_cancel:
+                await s.interrupt()
+                log("barge", "sent response.cancel first, as a device-side interrupt does")
             stream = stream[:i] + barge_pcm + stream[i:]
             barge_pcm = b""
         await s.send_audio(stream[i:i + FRAME])
@@ -94,6 +110,8 @@ if __name__ == "__main__":
     p.add_argument("--config", type=Path, default=Path("../config/xiaodou.yaml"))
     p.add_argument("--wait", type=float, default=10.0, help="seconds of silence streamed after the question")
     p.add_argument("--barge", default="", help="second utterance injected while the model is talking")
+    p.add_argument("--barge-wav", default="", help="path[:start:end]: inject recorded audio instead of --barge")
+    p.add_argument("--barge-cancel", action="store_true", help="cancel the reply before the barge audio, like a device-side interrupt")
     p.add_argument("--barge-at", type=float, default=1.5, help="seconds after first reply audio")
     p.add_argument("--data-dir", default="/tmp/xiaodou-converse", help="task store for this run (not the real one)")
     p.add_argument("-v", action="store_true", help="log every server event")
@@ -101,4 +119,4 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.DEBUG if a.v else logging.WARNING, format="%(name)s %(message)s")
     logging.getLogger("websockets").setLevel(logging.WARNING)
     logging.getLogger("xiaodou_host.tasks").setLevel(logging.INFO)
-    asyncio.run(main(a.text, a.out, a.config, a.wait, a.barge, a.barge_at, a.data_dir))
+    asyncio.run(main(a.text, a.out, a.config, a.wait, a.barge, a.barge_at, a.data_dir, a.barge_wav, a.barge_cancel))

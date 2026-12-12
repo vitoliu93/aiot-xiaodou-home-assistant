@@ -29,6 +29,7 @@ static uint32_t s_underruns;
 static uint32_t s_overflows;
 static bool s_drained;
 static TickType_t s_drained_at;
+static TickType_t s_primed_at;
 
 static void ring_write(const uint8_t *data, size_t len)
 {
@@ -105,6 +106,14 @@ void playback_get_stats(playback_stats_t *out)
     xSemaphoreGive(s_lock);
 }
 
+uint32_t playback_playing_ms(void)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    uint32_t ms = s_primed ? pdTICKS_TO_MS(xTaskGetTickCount() - s_primed_at) : 0;
+    xSemaphoreGive(s_lock);
+    return ms;
+}
+
 bool playback_active(void)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -120,6 +129,7 @@ static void playback_task(void *arg)
         xSemaphoreTake(s_lock, portMAX_DELAY);
         if (!s_primed && s_count >= PREBUFFER) {
             s_primed = true;
+            s_primed_at = xTaskGetTickCount();
         }
         bool unmute = s_primed && s_muted;
         if (unmute) {
