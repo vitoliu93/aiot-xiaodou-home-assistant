@@ -1,6 +1,6 @@
 [project]
 name = "xiaodou-host"
-version = "0.1.1"
+version = "0.1.2"
 description = "小豆本机后台"
 requires-python = ">=3.12"
 dependencies = [
