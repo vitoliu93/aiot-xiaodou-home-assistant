@@ -74,3 +74,7 @@ idf.py build
 ```
 
 密钥统一放在 `~/.config/volcengine/credentials.yaml`，不进仓库，也不写进设备。
+
+## 许可证
+
+代码以 MIT 许可证发布，见 [LICENSE](LICENSE)。屏幕字库 `firmware/components/display/font24.bin` 由霞鹜文楷生成，按 SIL Open Font License 1.1 授权，见 [firmware/components/display/OFL.txt](firmware/components/display/OFL.txt)。唤醒应答和「我想一下」两段音频是火山引擎豆包实时语音合成的，来源见 [firmware/README.md](firmware/README.md)。
