@@ -17,7 +17,7 @@
 
 | type | 方向 | 字段 | 含义 |
 | --- | --- | --- | --- |
-| `hello` | 设备 → 后台 | `device_id`、`fw_version`、`reset_reason` | 连上后第一条消息。`reset_reason` 是 `esp_reset_reason()` 的名字，如 `poweron`、`ext`、`sw`、`panic`、`brownout` |
+| `hello` | 设备 → 后台 | `device_id`、`fw_version`、`reset_reason` | 连上后第一条消息。`reset_reason` 是 `esp_reset_reason()` 的名字，如 `poweron`、`ext`、`sw`、`panic`、`brownout`。按板子上的复位键（RST）和上电一样报 `poweron`；经 USB 烧录或串口工具复位报 `usb`。每次重启，macOS 内核日志里都有一条板子 USB 串口（0x303a/1001）的 `hardware connection lost` |
 | `session.start` | 设备 → 后台 | `trigger`：`button` / `wake` / `push`；`ack`：bool，可省略 | 唤醒或按键开门，请求开会话。`push` 表示应后台的 `session.request` 开的会话。`ack: true` 表示设备已在本地播了唤醒应答 |
 | `session.request` | 后台 → 设备 | `reason`：`push` | 后台有话要说（如任务做完），请设备开会话。设备在待机时照常发 `session.start`（`trigger: push`），本地点亮屏幕；不在待机就忽略 |
 | `session.started` | 后台 → 设备 | `session_id` | 云端会话已建立，设备开始上送音频 |

@@ -42,7 +42,7 @@ uv run xiaodou-logs                                    # 最近会话；show <�
 - 云端打断：模型说话时收到 `transcription.started` 即视为用户插话，向设备发 `interrupt`。
 - 关会话先发 `session.close`，等 `session.closed` 再断开。
 
-**工具以纯函数为中心。** `skills/` 里每个工具注册到 `REGISTRY`（名称、描述、JSON Schema 参数、async 函数），统一经 `skills.call(name, arguments_json)` 调用，异常转成 `{"error": ...}` 回给模型。工具结果要短，会被模型念出来。新增 skill 用同一种注册方式，不另做框架。skill 只给快答模型（`tasks/quick.py`）用；Seeduplex 只挂 `tasks/frontdesk.py` 的 `handle_request` 和 `list_tasks`。
+**工具以纯函数为中心。** `skills/` 里每个工具注册到 `REGISTRY`（名称、描述、JSON Schema 参数、async 函数），统一经 `skills.call(name, arguments_json)` 调用，异常转成 `{"error": ...}` 回给模型。工具结果要短，会被模型念出来。新增 skill 用同一种注册方式，不另做框架。skill 只给快答模型（`tasks/quick.py`）用；Seeduplex 只挂 `tasks/frontdesk.py` 的 `handle_request`、`list_tasks` 和 `acknowledge_task`。
 
 **对话磁带。** `tape.py` 是一条只追加的磁带（`tasks.db` 的 `tape` 表），记录用户和小豆说的话、后台的请求、判定、工具、答案和任务。后台 `handle_request` 从磁带取最后一个锚点之后的记录当上下文；前台开会话时只带最近几轮，写进 `instructions`。见 `docs/architecture.md`「对话磁带」。
 
