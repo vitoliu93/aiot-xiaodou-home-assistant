@@ -22,6 +22,7 @@ uv run --extra sim python tools/sim_device.py          # 用电脑耳麦模拟�
 uv run python tools/sim_device.py --silent             # 不开音频设备，只验证连通
 uv run python tools/verify_cloud.py                    # 用最便宜的调用检查方舟和 Seeduplex 凭证
 uv run python tools/converse_file.py "北京今天天气怎么样" -v   # 合成语音和真实云端对话一轮（会产生少量费用）；--barge 测打断
+uv run python tools/make_prompts.py                     # 用云端音色重新合成「我想一下」（会产生少量费用）
 uv run xiaodou-logs                                    # 最近会话；show <会话号> 看时间线和录音；stats 看每天时延、费用、设备计数
 ```
 

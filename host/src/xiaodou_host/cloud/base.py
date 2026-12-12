@@ -6,7 +6,8 @@ from typing import Literal, Protocol
 @dataclass(frozen=True)
 class CloudEvent:
     kind: Literal["interrupted", "closed", "text"]
-    text: str = ""  # kind "text": the words of the reply now playing
+    text: str = ""  # kind "text": words for the device screen
+    role: str = "assistant"  # kind "text": assistant (reply now playing), user (what the user said), thinking
 
 
 class CloudSession(Protocol):

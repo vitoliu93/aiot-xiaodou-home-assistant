@@ -16,6 +16,7 @@ def create_session(config: Config, tools: dict[str, Skill] | None = None) -> Clo
         voice=s.get("voice", ""),
         instructions=s.get("instructions", ""),
         tools=tools,
+        think_prompt_s=s.get("think_prompt_s", 1.5),
     )
 
 

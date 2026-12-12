@@ -13,6 +13,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 import websockets
@@ -37,11 +38,14 @@ DEFAULT_INSTRUCTIONS = (
 )
 ANNOUNCE_GRACE_S = 1.5  # wait this long after the user stops talking before announcing
 ANNOUNCE_START_TIMEOUT_S = 5  # after a commit, treat as busy until its audio starts, at most this long
+THINK_PROMPT_S = 1.5  # say 「我想一下」 when a tool call keeps the user waiting this long
+THINKING_PCM = Path(__file__).resolve().parents[2] / "assets" / "thinking.pcm"  # tools/make_prompts.py
 
 
 class RealtimeSession:
     def __init__(self, api_key: str, voice: str = "", instructions: str = "", endpoint: str = ENDPOINT,
-                 on_event=None, tools: dict[str, Skill] | None = None) -> None:
+                 on_event=None, tools: dict[str, Skill] | None = None,
+                 think_prompt_s: float | None = THINK_PROMPT_S) -> None:
         self.api_key = api_key
         self.voice = voice or DEFAULT_VOICE
         self.instructions = instructions or DEFAULT_INSTRUCTIONS
@@ -67,6 +71,10 @@ class RealtimeSession:
         self._dropped_response: str | None = None
         self._closed = asyncio.Event()
         self.dropped_deltas = 0
+        self.think_prompt_s = think_prompt_s  # None or 0: never say 「我想一下」
+        self._thinking_since: float | None = None  # a tool call started and no answer audio yet
+        self._think_said = False
+        self._think_is_task = False  # handle_request handed the request to a background task
 
     @property
     def speaking(self) -> bool:
@@ -148,6 +156,7 @@ class RealtimeSession:
 
     async def interrupt(self) -> None:
         self._stop_playback()
+        await self._end_thinking("interrupt")
         if self._generating:
             self._generating = False
             await self._send({"type": "response.cancel"})
@@ -177,6 +186,10 @@ class RealtimeSession:
             log.exception("realtime reader failed")
         finally:
             self._closed.set()
+            if self._thinking_since is not None:
+                self._emit("thinking.end", reason="closed", ms=(time.monotonic() - self._thinking_since) * 1000,
+                           said=self._think_said, task=self._think_is_task)
+                self._thinking_since = None
             await self._out.put(CloudEvent("closed"))
 
     async def _handle(self, msg: dict[str, Any]) -> None:
@@ -189,6 +202,7 @@ class RealtimeSession:
             self._commit_sent_at = 0.0
             self._response_id = msg.get("response_id")
             self._emit("assistant.audio_start", response_id=self._response_id)
+            await self._end_thinking("answer")
             if self._response_id != self._dropped_response:
                 self._dropped_response = None
         elif t == "response.output_audio.delta":
@@ -217,19 +231,24 @@ class RealtimeSession:
                 was_generating = self._generating
                 self._stop_playback()
                 await self._out.put(CloudEvent("interrupted"))
+                await self._end_thinking("interrupt")
                 if was_generating:
                     self._generating = False
                     await self._send({"type": "response.cancel"})
         elif t == "conversation.item.input_audio_transcription.completed":
             self._user_talking = False
             self._user_done_at = time.monotonic()
-            self._emit("user.text", text=msg.get("transcript") or msg.get("text") or "")
+            text = msg.get("transcript") or msg.get("text") or ""
+            self._emit("user.text", text=text)
+            if text:
+                await self._out.put(CloudEvent("text", text, role="user"))
         elif t == "response.output_text.done":
             text = msg.get("text") or ""
             self._emit("assistant.text", text=text)
             if text and self.speaking:  # a reply cut off before its text arrived is not shown
                 await self._out.put(CloudEvent("text", text))
         elif t == "response.function_call_arguments.done":
+            await self._start_thinking(msg)
             asyncio.create_task(self._run_tools(msg))
         elif t == "error":
             log.error("realtime error: %s", json.dumps(msg, ensure_ascii=False)[:500])
@@ -251,10 +270,48 @@ class RealtimeSession:
             t0 = time.monotonic()
             result = await call(name, args, self.tools)
             self._emit("tool.result", name=name, call_id=call_id, ms=(time.monotonic() - t0) * 1000, result=result[:2000])
+            if name == "handle_request" and '"type": "task"' in result:
+                self._think_is_task = True
             await self._send({
                 "type": "conversation.item.create",
                 "items": [{"call_id": call_id, "role": "tool", "content": [{"type": "input_text", "text": result}]}],
             })
+
+    async def _start_thinking(self, msg: dict[str, Any]) -> None:
+        """A tool call keeps the user waiting: show 「…」 and, if it takes long, say 「我想一下」 once."""
+        if self._thinking_since is not None:
+            return
+        since = self._thinking_since = time.monotonic()
+        self._think_said = self._think_is_task = False
+        names = [it.get("name", "") for it in (msg.get("items") or [msg])]
+        self._emit("thinking.start", tools=names)
+        await self._out.put(CloudEvent("text", "…", role="thinking"))
+        if self.think_prompt_s:
+            asyncio.create_task(self._think_prompt(since))
+
+    async def _think_prompt(self, since: float) -> None:
+        await asyncio.sleep(self.think_prompt_s)
+        if (self._thinking_since != since or self._think_said or self._think_is_task or self._user_talking
+                or self.speaking or self._closed.is_set()):
+            return
+        try:
+            pcm = THINKING_PCM.read_bytes()
+        except OSError:
+            log.warning("no %s; run tools/make_prompts.py", THINKING_PCM)
+            return
+        self._think_said = True
+        self._play_until = max(time.monotonic(), self._play_until) + len(pcm) / 32000
+        for i in range(0, len(pcm), 640):
+            await self._out.put(pcm[i:i + 640])
+        self._emit("thinking.say", after_ms=(time.monotonic() - since) * 1000)
+
+    async def _end_thinking(self, reason: str) -> None:
+        if self._thinking_since is None:
+            return
+        ms = (time.monotonic() - self._thinking_since) * 1000
+        self._thinking_since = None
+        self._emit("thinking.end", reason=reason, ms=ms, said=self._think_said, task=self._think_is_task)
+        await self._out.put(CloudEvent("text", "", role="thinking"))
 
     def _emit(self, kind: str, **data: Any) -> None:
         emit(kind, session_id=self.tag, **data)

@@ -228,3 +228,16 @@ async def test_no_volume_without_config(gateway):
         await ws.send(json.dumps({"type": "hello", "device_id": "t", "fw_version": "0"}))
         await ws.send(json.dumps({"type": "ping", "ts": 1}))
         assert await recv_json(ws) == {"type": "pong", "ts": 1}
+
+
+async def test_user_and_thinking_text_reach_device(gateway):
+    url, clouds = await gateway()
+    async with websockets.connect(url) as ws:
+        await ws.send(json.dumps({"type": "session.start", "trigger": "wake", "ack": True}))
+        assert (await recv_json(ws))["type"] == "session.started"
+        await clouds[0]._out.put(CloudEvent("text", "北京天气", role="user"))
+        assert await recv_json(ws) == {"type": "reply.text", "text": "北京天气", "role": "user"}
+        await clouds[0]._out.put(CloudEvent("text", "…", role="thinking"))
+        assert await recv_json(ws) == {"type": "reply.text", "text": "…", "role": "thinking"}
+        await clouds[0]._out.put(CloudEvent("text", "", role="thinking"))
+        assert await recv_json(ws) == {"type": "reply.text", "text": "", "role": "thinking"}

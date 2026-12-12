@@ -16,6 +16,7 @@ cloud:
 seeduplex:
   voice: zh_female_vv_uranus_bigtts
   instructions: ""     # 留空用默认人设
+  think_prompt_s: 1.5  # 调用工具后等这么久还没开始回答，就说一句「我想一下」；0 表示不说
 
 ark:
   model: deepseek-v4-1-flash-economy-261017

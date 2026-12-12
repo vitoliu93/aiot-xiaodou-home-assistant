@@ -101,7 +101,8 @@ claude -p --output-format stream-json --verbose --dangerously-skip-permissions <
 | `push.request` | 前台 | 任务做完时没有会话，请待机的设备开会话（`session.start` 的触发方式是 `push`） |
 | `task.list` | 前台 | `list_tasks` 的关键词和返回的任务号 |
 | `task.acknowledged` | 前台 | 用户表示知道了的任务号，之后不再播报 |
-| `display.text` | 会话 | 下发给设备屏幕的回复文字字数（`reply.text`） |
+| `display.text` | 会话 | 下发给设备屏幕的文字字数和角色：`assistant` 回复、`user` 用户的话、`thinking` 等待中的「…」（`reply.text`） |
+| `thinking.start` / `thinking.say` / `thinking.end` | Seeduplex | 前台调用工具到开始出声回答之间的等待：开始时的工具名；说「我想一下」时已等了多久；结束原因（`answer`、`interrupt`、`closed`）、总时长、说没说、是否转成了后台任务 |
 | `interrupt` | 会话 | 打断来源：`device` 或 `cloud` |
 | `usage` | Seeduplex、System One、快答 | token 用量 |
 | `cloud.error` | Seeduplex | 云端错误 |

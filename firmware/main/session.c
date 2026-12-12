@@ -183,7 +183,16 @@ static void link_disconnected(void) { post(EV_LINK_DOWN); }
 static void link_started(void) { post(EV_STARTED); }
 static void link_end(void) { post(EV_END); }
 static void link_request(void) { post(EV_PUSH); }
-static void link_reply_text(const char *text) { display_show_text(text); }
+static void link_reply_text(const char *text, const char *role)
+{
+    if (role && !strcmp(role, "user")) {
+        display_show_user(text);
+    } else if (role && !strcmp(role, "thinking")) {
+        display_set_thinking(text[0] != '\0');
+    } else {
+        display_show_text(text);
+    }
+}
 static void link_interrupt(void)
 {
     playback_flush();

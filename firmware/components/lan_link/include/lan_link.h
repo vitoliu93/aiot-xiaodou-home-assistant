@@ -14,7 +14,7 @@ typedef struct {
     void (*on_session_started)(void);
     void (*on_session_end)(void);
     void (*on_session_request)(void);
-    void (*on_reply_text)(const char *text);
+    void (*on_reply_text)(const char *text, const char *role); /* role: NULL means assistant */
     void (*on_interrupt)(void);
     void (*on_volume)(int level);
     void (*on_audio)(const uint8_t *pcm, size_t len);

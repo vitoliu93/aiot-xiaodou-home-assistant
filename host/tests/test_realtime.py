@@ -277,3 +277,84 @@ async def test_start_failure(duplex):
     with pytest.raises(RuntimeError):
         await RealtimeSession("k", endpoint=f"ws://127.0.0.1:{port}").start()
     server.close()
+
+
+def drain(s):
+    items = []
+    while not s._out.empty():
+        items.append(s._out.get_nowait())
+    return items
+
+
+def tool_call(name="echo", arguments='{"text": "hi"}'):
+    return {"type": "response.function_call_arguments.done",
+            "items": [{"call_id": "c1", "name": name, "arguments": arguments}]}
+
+
+async def test_user_text_goes_to_screen(duplex):
+    fake, url = duplex
+    s = RealtimeSession("key", endpoint=url)
+    await s.start()
+    await s._handle({"type": "conversation.item.input_audio_transcription.completed", "transcript": "北京天气"})
+    assert drain(s) == [CloudEvent("text", "北京天气", role="user")]
+    await s.close()
+
+
+async def test_thinking_shows_dots_and_says_once(duplex, echo_skill):
+    fake, url = duplex
+    s = RealtimeSession("key", endpoint=url, think_prompt_s=0.1)
+    await s.start()
+    await s._handle(tool_call())
+    await s._handle(tool_call())  # a second call in the same wait does not restart it
+    await asyncio.sleep(0.4)
+    items = drain(s)
+    assert items[0] == CloudEvent("text", "…", role="thinking")
+    pcm = b"".join(i for i in items if isinstance(i, bytes))
+    assert len(pcm) > 16000  # 「我想一下」, about 1 s
+    assert s.speaking
+    await s._handle({"type": "response.output_audio.started", "response_id": "r1"})
+    assert drain(s) == [CloudEvent("text", "", role="thinking")]
+    await s.close()
+
+
+async def test_no_thinking_prompt_when_answer_is_quick(duplex, echo_skill):
+    fake, url = duplex
+    s = RealtimeSession("key", endpoint=url, think_prompt_s=0.3)
+    await s.start()
+    await s._handle(tool_call())
+    await s._handle({"type": "response.output_audio.started", "response_id": "r1"})
+    await asyncio.sleep(0.5)
+    assert not any(isinstance(i, bytes) for i in drain(s))
+    await s.close()
+
+
+async def test_no_thinking_prompt_for_tasks_or_while_user_talks(duplex):
+    fake, url = duplex
+
+    async def run(request: str):
+        return {"type": "task", "task_id": 1, "message": "已记下"}
+    tools = {"handle_request": Skill("handle_request", "d", {"type": "object"}, run)}
+    s = RealtimeSession("key", endpoint=url, tools=tools, think_prompt_s=0.2)
+    await s.start()
+    await s._handle(tool_call("handle_request", '{"request": "写日报"}'))
+    await asyncio.sleep(0.4)
+    assert not any(isinstance(i, bytes) for i in drain(s))
+    await s._handle({"type": "response.output_audio.started", "response_id": "r1"})
+    await s._handle({"type": "response.output_audio.done", "response_id": "r1"})
+
+    s.tools = {}
+    await s._handle(tool_call("missing"))
+    s._user_talking = True
+    await asyncio.sleep(0.4)
+    assert not any(isinstance(i, bytes) for i in drain(s))
+    await s.close()
+
+
+async def test_interrupt_ends_thinking(duplex, echo_skill):
+    fake, url = duplex
+    s = RealtimeSession("key", endpoint=url, think_prompt_s=None)
+    await s.start()
+    await s._handle(tool_call())
+    await s.interrupt()
+    assert drain(s) == [CloudEvent("text", "…", role="thinking"), CloudEvent("text", "", role="thinking")]
+    await s.close()
