@@ -24,7 +24,7 @@ esp_err_t lan_link_init(const lan_link_handlers_t *handlers);
 
 bool lan_link_connected(void);
 
-esp_err_t lan_link_send_session_start(const char *trigger);
+esp_err_t lan_link_send_session_start(const char *trigger, bool ack);
 esp_err_t lan_link_send_session_end(const char *reason);
 esp_err_t lan_link_send_interrupt(void);
 esp_err_t lan_link_send_playback_flushed(void);

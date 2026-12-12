@@ -91,7 +91,7 @@ claude -p --output-format stream-json --verbose --dangerously-skip-permissions <
 
 | 事件 | 来源 | 用途 |
 | --- | --- | --- |
-| `session.start` / `session.end` | 会话 | 触发方式、设备、结束原因、时长 |
+| `session.start` / `session.end` | 会话 | 触发方式、设备是否播了唤醒应答（`ack`）、结束原因、时长 |
 | `user.speech_start` / `user.text` | Seeduplex | 用户开口、识别文本 |
 | `assistant.audio_start` / `audio_done` / `canceled` / `text` | Seeduplex | 小豆出声时刻、回复文本。每轮时延 = `user.text` 到下一个 `assistant.audio_start` |
 | `tool.call` / `tool.result` | Seeduplex | 工具名、参数、耗时、结果 |
@@ -106,7 +106,7 @@ claude -p --output-format stream-json --verbose --dangerously-skip-permissions <
 | `interrupt` | 会话 | 打断来源：`device` 或 `cloud` |
 | `usage` | Seeduplex、System One、快答 | token 用量 |
 | `cloud.error` | Seeduplex | 云端错误 |
-| `device.hello` / `device.telemetry` | 设备 | 固件版本、重启原因、信号、内存、播放欠载、回采和麦克风电平等，字段见 [protocol.md](protocol.md) |
+| `device.hello` / `device.telemetry` | 设备 | 固件版本、重启原因、信号、内存、播放欠载、回采和麦克风电平、唤醒应答出声时延等，字段见 [protocol.md](protocol.md) |
 | `device.volume` | 网关 | 设备连上后下发的喇叭音量 |
 
 查看用 `xiaodou-logs`（在 `host/` 下 `uv run xiaodou-logs`）：不带参数列最近会话；`show <会话号前缀>` 按时间线显示一次会话、每轮时延和录音路径；`stats --days N` 按天统计时延、判定分布、任务费用、token 和设备计数。

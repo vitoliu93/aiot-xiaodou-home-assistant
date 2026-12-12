@@ -3,6 +3,7 @@
   uv run python tools/make_prompts.py [--config ../config/xiaodou.yaml]
 
 Writes PCM int16 mono 16 kHz with silence trimmed:
+  ../firmware/main/wake_ack.pcm               「诶？」 played by the device right after the wake word
   src/xiaodou_host/assets/thinking.pcm        「我想一下」 played by the host while a tool call takes long
 """
 
@@ -17,6 +18,7 @@ from xiaodou_host.config import load_config
 
 HOST = Path(__file__).resolve().parent.parent
 PROMPTS = {
+    HOST.parent / "firmware/main/wake_ack.pcm": "诶？",
     HOST / "src/xiaodou_host/assets/thinking.pcm": "我想一下。",
 }
 SILENCE = 300  # peak below this counts as silence

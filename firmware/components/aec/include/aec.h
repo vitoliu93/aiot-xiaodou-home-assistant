@@ -27,6 +27,10 @@ typedef struct {
     int mic_peak;
     uint32_t ref_clipped;
     uint32_t mic_clipped;
+    int sound_ms; /* from the last aec_mark_sound() to the first loud loopback chunk; -1: none since the last call */
 } aec_levels_t;
 
 void aec_take_levels(aec_levels_t *out);
+
+/* Starts a timer that stops when the speaker loopback first gets loud: wake ack latency. */
+void aec_mark_sound(void);

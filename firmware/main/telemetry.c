@@ -48,6 +48,10 @@ void telemetry_send(void)
     n += snprintf(msg + n, sizeof(msg) - n,
                   ",\"ref_peak\":%d,\"ref_rms\":%d,\"mic_peak\":%d,\"ref_clipped\":%u,\"mic_clipped\":%u}",
                   lv.ref_peak, lv.ref_rms, lv.mic_peak, (unsigned)lv.ref_clipped, (unsigned)lv.mic_clipped);
+    if (lv.sound_ms >= 0 && n < sizeof(msg)) {
+        n -= 1;
+        n += snprintf(msg + n, sizeof(msg) - n, ",\"ack_ms\":%d}", lv.sound_ms);
+    }
     if (n < sizeof(msg)) {
         lan_link_send_telemetry(msg);
     }

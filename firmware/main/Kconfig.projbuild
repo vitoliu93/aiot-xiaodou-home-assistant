@@ -36,6 +36,22 @@ menu "Xiaodou"
         default 85
         range 0 100
 
+    config XIAODOU_WAKE_ACK
+        bool "Say 「诶？」 right after the wake word"
+        default y
+        help
+            Plays main/wake_ack.pcm from flash as soon as the wake word fires, before the
+            cloud session is up. Wake word detection pauses while it sounds.
+
+    config XIAODOU_WAKE_ACK_MUTE_UPLINK
+        bool "Send silence upstream while the wake ack plays"
+        depends on XIAODOU_WAKE_ACK
+        default n
+        help
+            Off: the AEC removes the ack from the uplink, so words spoken right after
+            the wake word reach the cloud. On: the uplink is silence while the ack plays,
+            and words spoken over it are lost.
+
     config XIAODOU_PLAYBACK_BUFFER_MS
         int "Playback ring buffer size (ms)"
         default 1000

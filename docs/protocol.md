@@ -18,7 +18,7 @@
 | type | 方向 | 字段 | 含义 |
 | --- | --- | --- | --- |
 | `hello` | 设备 → 后台 | `device_id`、`fw_version`、`reset_reason` | 连上后第一条消息。`reset_reason` 是 `esp_reset_reason()` 的名字，如 `poweron`、`ext`、`sw`、`panic`、`brownout` |
-| `session.start` | 设备 → 后台 | `trigger`：`button` / `wake` / `push` | 唤醒或按键开门，请求开会话。`push` 表示应后台的 `session.request` 开的会话 |
+| `session.start` | 设备 → 后台 | `trigger`：`button` / `wake` / `push`；`ack`：bool，可省略 | 唤醒或按键开门，请求开会话。`push` 表示应后台的 `session.request` 开的会话。`ack: true` 表示设备已在本地播了唤醒应答 |
 | `session.request` | 后台 → 设备 | `reason`：`push` | 后台有话要说（如任务做完），请设备开会话。设备在待机时照常发 `session.start`（`trigger: push`），本地点亮屏幕；不在待机就忽略 |
 | `session.started` | 后台 → 设备 | `session_id` | 云端会话已建立，设备开始上送音频 |
 | `session.end` | 双向 | `reason`：`user` / `idle` / `error` | 结束会话，设备停止上送并回到待机 |
@@ -50,6 +50,7 @@
 | `ref_peak` / `mic_peak` | int | 上次遥测以来回采通道 / 麦克风通道的峰值（AEC 之前，满幅 32767） |
 | `ref_rms` | int | 上次遥测以来喇叭播放期间回采通道的 RMS；没播放为 0 |
 | `ref_clipped` / `mic_clipped` | int | 回采通道 / 麦克风通道幅度 ≥ 32000 的采样数，说明削顶 |
+| `ack_ms` | int | 唤醒应答从开始播放到回采通道变响（峰值 ≥ 2000）的毫秒数，含一次读取的缓冲时长，是上限。只在这 10 秒内播过应答时才有 |
 
 ## 规则
 

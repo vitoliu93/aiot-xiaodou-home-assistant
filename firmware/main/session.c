@@ -5,6 +5,7 @@
 #include "audio_io.h"
 #include "display.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -42,6 +43,12 @@ static state_t s_state = STATE_STANDBY;
 static atomic_uint s_button_count;
 static atomic_uint s_uplink_dropped;
 
+/* 「诶？」 from host/tools/make_prompts.py: 16 kHz mono int16 */
+extern const uint8_t wake_ack_start[] asm("_binary_wake_ack_pcm_start");
+extern const uint8_t wake_ack_end[] asm("_binary_wake_ack_pcm_end");
+#define ACK_TAIL_US 200000 /* sound starts within 80 ms (telemetry ack_ms), then the speaker's tail */
+static volatile int64_t s_ack_until; /* esp_timer time until which the wake ack may still sound */
+
 static int16_t s_frame[UPLINK_SAMPLES];
 static int s_frame_fill;
 #ifdef CONFIG_XIAODOU_LOCAL_VAD_BARGE_IN
@@ -58,9 +65,31 @@ void session_on_wake_event(wake_event_t event)
     post(event == WAKE_EVENT_WORD ? EV_WORD : event == WAKE_EVENT_BUTTON_CLICK ? EV_CLICK : EV_LONG);
 }
 
+static bool ack_sounding(void)
+{
+    return esp_timer_get_time() < s_ack_until;
+}
+
+/* Plays the wake ack from flash through the normal playback path, so the AEC gets it as reference. */
+static bool play_wake_ack(void)
+{
+#ifdef CONFIG_XIAODOU_WAKE_ACK
+    size_t len = wake_ack_end - wake_ack_start;
+    s_ack_until = esp_timer_get_time() + (int64_t)len * 1000000 / (AUDIO_IO_SAMPLE_RATE * 2) + ACK_TAIL_US;
+    aec_mark_sound();
+    playback_push(wake_ack_start, len);
+    return true;
+#else
+    return false;
+#endif
+}
+
 void session_on_audio_frame(const aec_frame_t *frame)
 {
-    wake_process(frame);
+    bool ack = ack_sounding();
+    if (!ack) {
+        wake_process(frame); /* the ack must not wake us again */
+    }
 
 #ifdef CONFIG_XIAODOU_LOCAL_VAD_BARGE_IN
     /* Echo leaks while the AEC converges at the start of a reply, so ignore speech then,
@@ -86,7 +115,14 @@ void session_on_audio_frame(const aec_frame_t *frame)
         if (n > frame->samples - offset) {
             n = frame->samples - offset;
         }
-        memcpy(s_frame + s_frame_fill, frame->pcm + offset, n * sizeof(int16_t));
+#ifdef CONFIG_XIAODOU_WAKE_ACK_MUTE_UPLINK
+        if (ack) {
+            memset(s_frame + s_frame_fill, 0, n * sizeof(int16_t)); /* the cloud must not hear the ack */
+        } else
+#endif
+        {
+            memcpy(s_frame + s_frame_fill, frame->pcm + offset, n * sizeof(int16_t));
+        }
         s_frame_fill += n;
         offset += n;
         if (s_frame_fill == UPLINK_SAMPLES) {
@@ -120,7 +156,8 @@ static void handle(event_t ev)
     case EV_PUSH:
         if (s_state == STATE_STANDBY) {
             const char *trigger = ev == EV_WORD ? "wake" : ev == EV_CLICK ? "button" : "push";
-            if (lan_link_send_session_start(trigger) == ESP_OK) {
+            bool ack = ev == EV_WORD && lan_link_connected() && play_wake_ack();
+            if (lan_link_send_session_start(trigger, ack) == ESP_OK) {
                 s_state = STATE_STARTING;
                 display_set_listening(true);
                 if (ev == EV_CLICK) {

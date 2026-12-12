@@ -92,10 +92,11 @@ static esp_err_t send_type(const char *type)
     return send_text(msg);
 }
 
-esp_err_t lan_link_send_session_start(const char *trigger)
+esp_err_t lan_link_send_session_start(const char *trigger, bool ack)
 {
     char msg[96];
-    snprintf(msg, sizeof(msg), "{\"type\":\"session.start\",\"trigger\":\"%s\"}", trigger);
+    snprintf(msg, sizeof(msg), "{\"type\":\"session.start\",\"trigger\":\"%s\"%s}", trigger,
+             ack ? ",\"ack\":true" : "");
     return send_text(msg);
 }
 

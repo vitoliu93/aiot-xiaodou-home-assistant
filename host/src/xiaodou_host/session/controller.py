@@ -66,7 +66,7 @@ class DeviceSession:
             emit("device.telemetry", session_id=sid, device_id=self.device.get("device_id"),
                  **{k: v for k, v in msg.items() if k not in ("type", "device_id")})
         elif t == "session.start" and self.state is State.IDLE:
-            await self._start(msg.get("trigger"))
+            await self._start(msg.get("trigger"), bool(msg.get("ack")))
         elif t == "session.end" and self.state is State.ACTIVE:
             await self._end("user", notify=False)
         elif t == "interrupt" and self.state is State.ACTIVE and self.cloud:
@@ -81,7 +81,7 @@ class DeviceSession:
                 self.recorder.up.write(pcm)
             await self.cloud.send_audio(pcm)
 
-    async def _start(self, trigger: str | None = None) -> None:
+    async def _start(self, trigger: str | None = None, ack: bool = False) -> None:
         self.machine.fire(Event.START)
         self.session_id = uuid.uuid4().hex
         self.started_at = time.monotonic()
@@ -90,7 +90,7 @@ class DeviceSession:
                 self.recorder = SessionRecorder(self.audio_root, self.session_id)
             except Exception:
                 log.exception("recorder failed; session goes on without audio")
-        emit("session.start", session_id=self.session_id, trigger=trigger, **self.device,
+        emit("session.start", session_id=self.session_id, trigger=trigger, ack=ack, **self.device,
              audio_dir=str(self.recorder.dir) if self.recorder else None)
         token = current_session.set(self.session_id)  # tasks created below inherit it
         try:

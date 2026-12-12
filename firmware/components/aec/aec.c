@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "audio_io.h"
+#include "esp_timer.h"
 #include "esp_afe_config.h"
 #include "esp_afe_sr_models.h"
 #include "esp_heap_caps.h"
@@ -23,6 +24,7 @@ static int s_feed_slots;
 
 #define CLIP_LEVEL 32000
 #define PLAYING_RMS 100
+#define SOUND_PEAK 2000
 
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static int s_ref_slot = -1;
@@ -30,6 +32,8 @@ static int s_mic_slot = -1;
 static int s_ref_peak, s_mic_peak;
 static double s_ref_sq;
 static uint32_t s_ref_n, s_ref_clipped, s_mic_clipped;
+static int64_t s_mark_us;
+static int s_sound_ms = -1;
 
 static void measure(const int16_t *buf, int frames)
 {
@@ -56,10 +60,21 @@ static void measure(const int16_t *buf, int frames)
     s_mic_peak = mic_peak > s_mic_peak ? mic_peak : s_mic_peak;
     s_ref_clipped += ref_clip;
     s_mic_clipped += mic_clip;
+    if (s_mark_us && ref_peak >= SOUND_PEAK) {
+        s_sound_ms = (int)((esp_timer_get_time() - s_mark_us) / 1000);
+        s_mark_us = 0;
+    }
     if (playing) {
         s_ref_sq += sq;
         s_ref_n += frames;
     }
+    portEXIT_CRITICAL(&s_lock);
+}
+
+void aec_mark_sound(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    s_mark_us = esp_timer_get_time();
     portEXIT_CRITICAL(&s_lock);
 }
 
@@ -71,6 +86,8 @@ void aec_take_levels(aec_levels_t *out)
     out->ref_rms = s_ref_n ? (int)sqrt(s_ref_sq / s_ref_n) : 0;
     out->ref_clipped = s_ref_clipped;
     out->mic_clipped = s_mic_clipped;
+    out->sound_ms = s_sound_ms;
+    s_sound_ms = -1;
     s_ref_peak = s_mic_peak = 0;
     s_ref_sq = 0;
     s_ref_n = 0;
