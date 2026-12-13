@@ -14,6 +14,7 @@ class GatewayConfig:
 @dataclass
 class SessionConfig:
     idle_timeout_s: float = 30
+    max_listen_s: float = 120
 
 
 @dataclass

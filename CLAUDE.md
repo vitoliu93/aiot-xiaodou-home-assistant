@@ -53,7 +53,7 @@ uv run xiaodou-memory list --all                       # 用户记忆；dream --
 
 **局域网协议只写在 `docs/protocol.md`。** 后台 `gateway/protocol.py` 和固件 `lan_link` 都按它实现，改协议先改文档，再同步两端和 `tests/test_protocol.py`。
 
-**会话** 分两层：`session/state.py` 是转移表（IDLE → ACTIVE → CLOSING → IDLE，非法事件抛 `ValueError`）；`session/controller.py` 的 `DeviceSession` 每条设备连接一个，驱动状态机、桥接上下行音频、按「无有声下行音频」判空闲超时（峰值阈值 `VOICE_PEAK`）。
+**会话** 分两层：`session/state.py` 是转移表（IDLE → ACTIVE → CLOSING → IDLE，非法事件抛 `ValueError`）；`session/controller.py` 的 `DeviceSession` 每条设备连接一个，驱动状态机、桥接上下行音频、判空闲超时：双方都没声音（没有有声下行音频，峰值阈值 `VOICE_PEAK`；没有新的用户识别事件；没有工具在跑）满 `session.idle_timeout_s` 才关；小豆满 `session.max_listen_s` 没出声时，不管云端是否还听到声音都关。
 
 ## 音频硬约束
 

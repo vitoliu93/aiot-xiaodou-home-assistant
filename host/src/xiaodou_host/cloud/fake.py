@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 
-from .base import CloudEvent
+from .base import Activity, CloudEvent
 
 
 class FakeCloudSession:
@@ -12,6 +12,7 @@ class FakeCloudSession:
         self.started = False
         self.announced: list[str] = []
         self.interrupts = 0
+        self.act = Activity()  # tests set it to play a talking user or a running tool
         self._out: asyncio.Queue[bytes | CloudEvent] = asyncio.Queue()
 
     async def start(self) -> None:
@@ -32,6 +33,9 @@ class FakeCloudSession:
     async def announce(self, text: str) -> bool:
         self.announced.append(text)
         return True
+
+    def activity(self) -> Activity:
+        return self.act
 
     async def interrupt(self) -> None:
         self.interrupts += 1

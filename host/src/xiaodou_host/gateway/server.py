@@ -7,16 +7,16 @@ import websockets
 
 from ..cloud import CloudSession, create_session
 from ..config import Config
-from ..session.controller import DeviceSession
+from ..session.controller import MAX_LISTEN_S, DeviceSession
 from . import protocol
 
 log = logging.getLogger(__name__)
 
 
 def make_handler(cloud_factory: Callable[[], CloudSession], idle_timeout_s: float, desk=None,
-                 audio_root: Path | None = None, volume: int | None = None):
+                 audio_root: Path | None = None, volume: int | None = None, max_listen_s: float = MAX_LISTEN_S):
     async def handle(ws) -> None:
-        session = DeviceSession(ws, cloud_factory, idle_timeout_s, desk, audio_root, volume)
+        session = DeviceSession(ws, cloud_factory, idle_timeout_s, desk, audio_root, volume, max_listen_s)
         if desk:
             desk.devices.add(session)
         try:
@@ -47,7 +47,7 @@ async def serve(config: Config, ready: asyncio.Event | None = None, desk=None, a
         volume = max(0, min(100, int(volume)))
     tape = desk.tape if desk else None
     handler = make_handler(lambda: create_session(config, tools, tape), config.session.idle_timeout_s, desk, audio_root,
-                           volume)
+                           volume, config.session.max_listen_s)
     async with websockets.serve(handler, config.gateway.host, config.gateway.port):
         log.info("gateway on ws://%s:%d/device", config.gateway.host, config.gateway.port)
         if ready:

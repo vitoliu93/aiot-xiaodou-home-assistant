@@ -1,6 +1,6 @@
 from ..config import Config
 from ..skills import Skill
-from .base import CloudEvent, CloudSession
+from .base import Activity, CloudEvent, CloudSession
 
 
 def create_session(config: Config, tools: dict[str, Skill] | None = None, tape=None) -> CloudSession:
@@ -22,4 +22,4 @@ def create_session(config: Config, tools: dict[str, Skill] | None = None, tape=N
     )
 
 
-__all__ = ["CloudEvent", "CloudSession", "create_session"]
+__all__ = ["Activity", "CloudEvent", "CloudSession", "create_session"]

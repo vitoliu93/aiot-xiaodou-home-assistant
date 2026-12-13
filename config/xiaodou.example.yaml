@@ -8,7 +8,8 @@ gateway:
   port: 8765
 
 session:
-  idle_timeout_s: 30
+  idle_timeout_s: 30     # 双方都没声音（小豆没出声、云端没听到用户说话、没有工具在跑）满这么久就关会话
+  max_listen_s: 120      # 小豆这么久没出声就关会话，即使云端还听到声音（电视、持续噪声）
 
 cloud:
   path: realtime       # realtime（Seeduplex WebSocket）或 fake（本地回环，不连云，用于联调设备）

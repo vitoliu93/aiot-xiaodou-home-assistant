@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 
 import pytest
 import websockets
@@ -18,8 +19,9 @@ async def gateway():
         clouds.append(FakeCloudSession())
         return clouds[-1]
 
-    async def start(idle_timeout_s=30.0, desk=None, volume=None):
-        server = await websockets.serve(make_handler(factory, idle_timeout_s, desk, volume=volume), "127.0.0.1", 0)
+    async def start(idle_timeout_s=30.0, desk=None, volume=None, max_listen_s=120.0):
+        server = await websockets.serve(make_handler(factory, idle_timeout_s, desk, volume=volume,
+                                                     max_listen_s=max_listen_s), "127.0.0.1", 0)
         port = server.sockets[0].getsockname()[1]
         servers.append(server)
         return f"ws://127.0.0.1:{port}/device", clouds
@@ -241,3 +243,113 @@ async def test_user_and_thinking_text_reach_device(gateway):
         assert await recv_json(ws) == {"type": "reply.text", "text": "…", "role": "thinking"}
         await clouds[0]._out.put(CloudEvent("text", "", role="thinking"))
         assert await recv_json(ws) == {"type": "reply.text", "text": "", "role": "thinking"}
+
+
+class Sink:
+    def __init__(self):
+        self.rows = []
+
+    def write(self, ts, session_id, kind, data):
+        self.rows.append((kind, data))
+
+    def ends(self):
+        return [d for k, d in self.rows if k == "session.end"]
+
+
+@pytest.fixture
+def sink():
+    from xiaodou_host import telemetry
+    s = Sink()
+    telemetry.set_sink(s)
+    yield s
+    telemetry.set_sink(None)
+
+
+async def start_session(ws):
+    await ws.send(json.dumps({"type": "session.start", "trigger": "button"}))
+    assert (await recv_json(ws))["type"] == "session.started"
+
+
+async def talk(act, seconds):
+    """Play a user talking: the cloud sends partial text every 0.1 s."""
+    act.user_talking = True
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        act.user_last = time.monotonic()
+        await asyncio.sleep(0.1)
+
+
+async def test_user_talking_keeps_session_open(gateway, sink):
+    """The user talks longer than idle_timeout_s: the session stays; once they stop, 小豆 gets idle_timeout_s."""
+    url, clouds = await gateway(idle_timeout_s=0.3)
+    loop = asyncio.get_running_loop()
+    async with websockets.connect(url) as ws:
+        await start_session(ws)
+        talker = asyncio.create_task(talk(clouds[0].act, 1.0))
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(ws.recv(), 1.0)
+        await talker
+        clouds[0].act.user_talking = False
+        clouds[0].act.user_last = time.monotonic()
+        t0 = loop.time()
+        assert await recv_json(ws) == {"type": "session.end", "reason": "idle"}
+        assert loop.time() - t0 >= 0.25
+    held = [d for k, d in sink.rows if k == "session.idle_held"]
+    assert held and held[0]["user_talking"] is True
+    end = sink.ends()[0]
+    assert end["cap"] is False and end["user_talking"] is False
+    assert end["last_voice_ago_s"] >= 1.3 and end["last_user_ago_s"] < 0.5
+
+
+async def test_start_without_end_does_not_hold(gateway, sink):
+    """A false start the cloud never closes holds the session only idle_timeout_s past the start."""
+    url, clouds = await gateway(idle_timeout_s=0.3)
+    loop = asyncio.get_running_loop()
+    async with websockets.connect(url) as ws:
+        await start_session(ws)
+        await asyncio.sleep(0.15)
+        clouds[0].act.user_talking = True
+        clouds[0].act.user_last = time.monotonic()
+        t0 = loop.time()
+        assert await recv_json(ws) == {"type": "session.end", "reason": "idle"}
+        assert 0.25 <= loop.time() - t0 < 0.6
+    assert sink.ends()[0]["user_talking"] is True and sink.ends()[0]["cap"] is False
+
+
+async def test_both_quiet_ends_after_idle_timeout(gateway, sink):
+    url, _ = await gateway(idle_timeout_s=0.3)
+    loop = asyncio.get_running_loop()
+    async with websockets.connect(url) as ws:
+        t0 = loop.time()
+        await start_session(ws)
+        assert await recv_json(ws) == {"type": "session.end", "reason": "idle"}
+        assert 0.25 <= loop.time() - t0 < 1.0
+    end = sink.ends()[0]
+    assert end["cap"] is False and end["last_user_ago_s"] is None
+
+
+async def test_running_tool_keeps_session_open(gateway):
+    url, clouds = await gateway(idle_timeout_s=0.3)
+    async with websockets.connect(url) as ws:
+        await start_session(ws)
+        clouds[0].act.tools_running = 1
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(ws.recv(), 0.8)
+        clouds[0].act.tools_running = 0
+        clouds[0].act.tools_last = time.monotonic()
+        assert await recv_json(ws) == {"type": "session.end", "reason": "idle"}
+
+
+async def test_endless_noise_ends_at_cap(gateway, sink):
+    """The cloud keeps hearing speech (a TV) and 小豆 never answers: the session ends after max_listen_s."""
+    url, clouds = await gateway(idle_timeout_s=0.3, max_listen_s=1.0)
+    loop = asyncio.get_running_loop()
+    async with websockets.connect(url) as ws:
+        t0 = loop.time()
+        await start_session(ws)
+        talker = asyncio.create_task(talk(clouds[0].act, 5.0))
+        assert await asyncio.wait_for(recv_json(ws), 3) == {"type": "session.end", "reason": "idle"}
+        talker.cancel()
+        assert 0.95 <= loop.time() - t0 < 1.6
+    end = sink.ends()[0]
+    assert end["cap"] is True and end["user_talking"] is True

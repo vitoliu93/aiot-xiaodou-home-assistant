@@ -8,7 +8,7 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-from ..cloud import CloudEvent, CloudSession
+from ..cloud import Activity, CloudEvent, CloudSession
 from ..gateway import protocol
 from ..telemetry import current_session, emit
 from ..telemetry.recorder import SessionRecorder
@@ -19,6 +19,7 @@ log = logging.getLogger(__name__)
 DOWNLINK_LEAD_S = 0.2  # how far downlink audio may run ahead of device playback
 DOWNLINK_TAIL_WAIT_S = 0.06  # a short last frame goes out after this long without more audio
 VOICE_PEAK = 500  # int16 peak; frames below this count as silence for the idle timer
+MAX_LISTEN_S = 120.0  # a session where 小豆 has said nothing this long ends, even if the cloud still hears speech
 
 
 def is_voiced(pcm: bytes) -> bool:
@@ -28,11 +29,13 @@ def is_voiced(pcm: bytes) -> bool:
 
 class DeviceSession:
     def __init__(self, ws, cloud_factory: Callable[[], CloudSession], idle_timeout_s: float, desk=None,
-                 audio_root: Path | None = None, volume: int | None = None) -> None:
+                 audio_root: Path | None = None, volume: int | None = None,
+                 max_listen_s: float = MAX_LISTEN_S) -> None:
         self.ws = ws
         self.volume = volume  # speaker volume 0-100 sent after hello; None: keep the device default
         self.cloud_factory = cloud_factory
         self.idle_timeout_s = idle_timeout_s
+        self.max_listen_s = max_listen_s
         self.machine = SessionMachine()
         self.cloud: CloudSession | None = None
         self.last_activity = 0.0  # end of the last voiced audio, in device playback time
@@ -164,14 +167,38 @@ class DeviceSession:
             await self.ws.send(frame)
 
     async def _watch_idle(self) -> None:
-        while self.state is State.ACTIVE:
-            remaining = self.last_activity + self.idle_timeout_s - time.monotonic()
-            if remaining <= 0:
-                await self._end("idle", notify=True, event=Event.IDLE_TIMEOUT)
-                return
-            await asyncio.sleep(min(remaining, 1.0))
+        """Idle means neither side makes a sound: no voiced downlink, no recognition event, no tool call running.
 
-    async def _end(self, reason: str, notify: bool, event: Event | None = None) -> None:
+        User speech counts by its last recognition event (start, partial text, end), not by an open start:
+        the cloud streams partial text every fraction of a second while someone talks, and often sends no
+        end after a false start. A session where 小豆 has said nothing for max_listen_s ends anyway, so a
+        TV the cloud keeps transcribing cannot hold it open forever."""
+        held = False
+        while self.state is State.ACTIVE:
+            now = time.monotonic()
+            act = self.cloud.activity() if self.cloud else Activity()
+            quiet_since = max(self.last_activity, act.user_last, act.tools_last, now if act.tools_running else 0.0)
+            remaining = quiet_since + self.idle_timeout_s - now
+            cap_left = self.last_activity + self.max_listen_s - now
+            if remaining <= 0 or cap_left <= 0:
+                await self._end("idle", notify=True, event=Event.IDLE_TIMEOUT, detail={
+                    "cap": remaining > 0,
+                    "last_voice_ago_s": round(now - self.last_activity, 1),
+                    "last_user_ago_s": round(now - act.user_last, 1) if act.user_last else None,
+                    "user_talking": act.user_talking,
+                    "tools_running": act.tools_running,
+                })
+                return
+            if not held and now >= self.last_activity + self.idle_timeout_s:
+                held = True  # the old rule would have closed the session here
+                emit("session.idle_held", session_id=self.session_id, user_talking=act.user_talking,
+                     tools_running=act.tools_running,
+                     last_user_ago_s=round(now - act.user_last, 1) if act.user_last else None)
+            elif now < self.last_activity + self.idle_timeout_s:
+                held = False
+            await asyncio.sleep(max(0.01, min(remaining, cap_left, 1.0)))
+
+    async def _end(self, reason: str, notify: bool, event: Event | None = None, detail: dict | None = None) -> None:
         if self.state is not State.ACTIVE:
             return
         self.machine.fire(event or (Event.ERROR if reason == "error" else Event.END))
@@ -189,7 +216,8 @@ class DeviceSession:
                 log.exception("cloud close failed")
             self.cloud = None
         log.info("session ended: %s", reason)
-        emit("session.end", session_id=self.session_id, reason=reason, duration_s=time.monotonic() - self.started_at)
+        emit("session.end", session_id=self.session_id, reason=reason, duration_s=time.monotonic() - self.started_at,
+             **(detail or {}))
         if self.recorder:
             self.recorder.close()
             self.recorder = None

@@ -375,3 +375,29 @@ async def test_realtime_writes_tape_and_injects_recent_turns(duplex, tmp_path):
     await s._handle({"type": "response.output_text.done", "text": "上海多云"})
     assert [(e.kind, e.text) for e in tape._entries()][-2:] == [("user", "那上海呢"), ("assistant", "上海多云")]
     await s.close()
+
+
+async def test_activity_follows_user_speech_and_tools(duplex, echo_skill):
+    fake, url = duplex
+    s = RealtimeSession("key", endpoint=url)
+    await s.start()
+    assert s.activity().user_talking is False and s.activity().user_last == 0
+    await s._handle({"type": "conversation.item.input_audio_transcription.started"})
+    a = s.activity()
+    assert a.user_talking and a.user_last > 0
+    await asyncio.sleep(0.01)
+    await s._handle({"type": "conversation.item.input_audio_transcription.delta", "delta": "帮我"})
+    assert s.activity().user_last > a.user_last and s.activity().user_talking
+    await s._handle({"type": "conversation.item.input_audio_transcription.failed"})
+    assert not s.activity().user_talking
+    await s._handle({"type": "conversation.item.input_audio_transcription.started"})
+    await s._handle({"type": "conversation.item.input_audio_transcription.completed", "transcript": "帮我查天气"})
+    assert not s.activity().user_talking
+    await s._handle({"type": "response.function_call_arguments.done",
+                     "items": [{"call_id": "c1", "name": "echo", "arguments": "{}"}]})
+    for _ in range(100):
+        if s.activity().tools_last:
+            break
+        await asyncio.sleep(0.01)
+    assert s.activity().tools_running == 0 and s.activity().tools_last > 0
+    await s.close()

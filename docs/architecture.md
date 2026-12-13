@@ -32,6 +32,7 @@
 | `input_audio_buffer.append` | 上 | 上行音频，Base64 放在 `audio` 字段，20 ms 一包，按实时节奏发送 |
 | `response.output_audio.delta` | 下 | 下行音频，Base64 放在 `delta` 字段 |
 | `conversation.item.input_audio_transcription.started` | 下 | 识别到用户开口。模型正在说话时收到它，视为用户插话，通知设备冲刷播放缓冲 |
+| `conversation.item.input_audio_transcription.delta` / `.completed` / `.failed` | 下 | 识别中的增量文本 / 模型判定用户说完 / 识别失败。会话空闲计时用它们判断用户是否还在说 |
 | `response.cancel` | 上 | 设备侧判定打断时，取消正在进行的回复 |
 | `response.function_call_arguments.done` | 下 | 工具调用，`items[]` 带 `call_id`、`name`、`arguments` |
 | `conversation.item.create` | 上 | 回传工具结果：`role: tool`、相同 `call_id`、`content: [{type: input_text, text}]` |
@@ -174,8 +175,9 @@ uv run xiaodou-memory tests               # 已标成测试的会话
 
 | 事件 | 来源 | 用途 |
 | --- | --- | --- |
-| `session.start` / `session.end` | 会话 | 触发方式、设备是否播了唤醒应答（`ack`）、结束原因、时长 |
-| `user.speech_start` / `user.text` | Seeduplex | 用户开口、识别文本 |
+| `session.start` / `session.end` | 会话 | 触发方式、设备是否播了唤醒应答（`ack`）、结束原因、时长。因空闲结束时另带：`last_voice_ago_s`（距小豆最后出声）、`last_user_ago_s`（距最后一次用户说话的迹象）、`user_talking`、`tools_running`、`cap`（是否因 `max_listen_s` 上限而关） |
+| `user.speech_start` / `user.text` / `user.speech_failed` | Seeduplex | 用户开口、识别文本、识别失败 |
+| `session.idle_held` | 会话 | 小豆已满 `idle_timeout_s` 没出声，但用户在说话或工具在跑，会话不关。每段只记一次 |
 | `assistant.audio_start` / `audio_done` / `canceled` / `text` | Seeduplex | 小豆出声时刻、回复文本。每轮时延 = `user.text` 到下一个 `assistant.audio_start` |
 | `tool.call` / `tool.result` | Seeduplex | 工具名、参数、耗时、结果 |
 | `route` / `quick` | 前台 | System One 判定结果、置信度、耗时；快答耗时 |
@@ -211,7 +213,13 @@ uv run xiaodou-memory tests               # 已标成测试的会话
 
 ## 会话结束
 
-无人说话超时由后台判断：`session.idle_timeout_s` 内没有有声的下行音频（峰值低于 `VOICE_PEAK` 算静音），就关闭会话。关闭时先发 `session.close`。
+空闲由后台判断，意思是双方都没声音。三件事都满足才开始计时：没有有声的下行音频（峰值低于 `VOICE_PEAK` 算静音，按设备预计播完时刻算）；没有新的用户识别事件（`transcription.started`、`delta`、`completed`、`failed`）；没有工具调用在跑。从三者中最晚的一刻起满 `session.idle_timeout_s`（默认 30 秒），关闭会话。用户说完后，小豆仍有完整的 `idle_timeout_s` 来回答。
+
+用户是否在说，看最后一次识别事件，不看「有 `started` 没 `completed`」。用户说话时，云端每 0.2–0.5 秒发一次 `delta`，说完约 2 秒后发 `completed`（用一段 27 秒的真实录音回放实测）。误触发的 `started` 后面常常没有 `completed`，按开口未结束算会把会话拖到上限。
+
+判断用户说话用云端识别事件，不用上行音量：电视、短视频的声音会让音量一直高，而识别事件只在模型认为有人说话时出现。识别事件也会被电视触发，所以另设上限：小豆满 `session.max_listen_s`（默认 120 秒）没出声，不管云端是否还在听，都关闭会话。一段口述任务通常在一分钟内，120 秒留了一倍余量；电视不停时，一次会话最多多开两分钟。工具在跑时会话不关，但上限照样生效；工具调用 1.5 秒没返回时小豆说「我想一下」，这句也算小豆出声。
+
+关闭时先发 `session.close`。
 
 ## 音频格式
 

@@ -23,7 +23,7 @@ from ...clock import today
 from ...skills import REGISTRY, Skill, call
 from ...tape import Tape, front_context
 from ...telemetry import current_session, emit
-from ..base import CloudEvent
+from ..base import Activity, CloudEvent
 
 log = logging.getLogger(__name__)
 
@@ -57,7 +57,9 @@ class RealtimeSession:
         self.tools = tools if tools is not None else REGISTRY
         self._user_talking = False
         self._user_done_at = 0.0
+        self._user_last = 0.0
         self._tools_running = 0
+        self._tools_last = 0.0
         self._commit_sent_at = 0.0  # an announcement sent, its audio not started yet
         self._announce_lock = asyncio.Lock()
         self._interrupts = 0
@@ -151,6 +153,9 @@ class RealtimeSession:
                 self._record("announce", text)
             return ok
 
+    def activity(self) -> Activity:
+        return Activity(self._user_talking, self._user_last, self._tools_running, self._tools_last)
+
     def _busy(self) -> bool:
         now = time.monotonic()
         return (self.speaking or self._user_talking or self._tools_running > 0
@@ -236,6 +241,7 @@ class RealtimeSession:
                            details={k: v for k, v in usage.items() if k.endswith("details")})
         elif t == "conversation.item.input_audio_transcription.started":
             self._user_talking = True
+            self._user_last = time.monotonic()
             self._emit("user.speech_start")
             if self.speaking:  # user barges in while the model talks or the device still plays
                 was_generating = self._generating
@@ -245,9 +251,15 @@ class RealtimeSession:
                 if was_generating:
                     self._generating = False
                     await self._send({"type": "response.cancel"})
+        elif t == "conversation.item.input_audio_transcription.delta":
+            self._user_last = time.monotonic()
+        elif t == "conversation.item.input_audio_transcription.failed":
+            self._user_talking = False
+            self._user_last = self._user_done_at = time.monotonic()
+            self._emit("user.speech_failed", error=msg.get("error"))
         elif t == "conversation.item.input_audio_transcription.completed":
             self._user_talking = False
-            self._user_done_at = time.monotonic()
+            self._user_last = self._user_done_at = time.monotonic()
             text = msg.get("transcript") or msg.get("text") or ""
             self._emit("user.text", text=text)
             self._record("user", text)
@@ -274,6 +286,7 @@ class RealtimeSession:
             await self._run_tool_items(msg.get("items") or [msg])
         finally:
             self._tools_running -= 1
+            self._tools_last = time.monotonic()
 
     async def _run_tool_items(self, items: list[dict[str, Any]]) -> None:
         for it in items:
