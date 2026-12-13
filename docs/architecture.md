@@ -20,7 +20,7 @@
 | 云端会话 | `cloud/` | `CloudSession` 接口；`realtime` 是 Seeduplex WebSocket，`fake` 是本地回环 |
 | 音频 | `audio/` | 24 kHz → 16 kHz 连续重采样 |
 | 工具 | `skills/` | 纯函数实现，统一经 `skills.call` 调用。供快答模型使用，不直接挂给 Seeduplex |
-| 任务 | `tasks/` | 前台工具（`frontdesk.py`）、难易判定（`router.py`）、快答（`quick.py`）、任务库（`store.py`）、执行调度（`runner.py`） |
+| 任务 | `tasks/` | 前台工具（`frontdesk.py`）、难易判定（`router.py`）、快答（`quick.py`）、任务库（`store.py`）、执行调度（`runner.py`）、选工作目录（`workdirs.py`） |
 
 ## 云端接入：Seeduplex Realtime WebSocket
 
@@ -62,13 +62,21 @@ System One 只做判定，不生成文字，也不抽参数。参数抽取和工
 
 任务库是 SQLite，默认在 `~/.local/share/xiaodou/tasks.db`（`tasks.data_dir` 可改）。状态：排队中 → 进行中 → 已完成或失败。后台重启时，进行中的任务记为失败。
 
-调度器按 `tasks.max_parallel`（默认 1）取排队的任务，每个任务在 `work/<任务号>/` 下起一个执行者：
+调度器按 `tasks.max_parallel`（默认 1）取排队的任务，每个任务起一个执行者：
 
 ```
 claude -p --output-format stream-json --verbose --dangerously-skip-permissions <提示词>
 ```
 
 执行者权限全开，用本机 Claude Code 的 MCP 连接（Google Docs、Google Drive）。流式输出写进 `work/<任务号>/stream.jsonl`。最后的 `result` 事件给出结果：提示词要求它最后写不超过 80 字的口语摘要，有链接时另起一行写 `LINK: <链接>`。超过 `tasks.timeout_min`（默认 60）分钟记为失败。`tasks.claude_model` 指定执行者的模型，默认 `sonnet`。
+
+**工作目录。** 用户的各类事务在不同目录下有各自的规则（`AGENTS.md`）和 skill。`tasks.workdirs` 是一张表，每行一个路径和一句「什么事去这里做」。任务进任务库时，后台（`tasks/workdirs.py`）调方舟文本模型（`ark.model`），给它这张表、记忆里的全部生效事实和任务原文，让它选一个目录或选「都不合适」，不用关键词匹配。结果存进任务记录的 `workdir` 和 `workdir_why` 两列。执行者在选中的目录里启动，Claude Code 自动加载那里的规则和 skill（在一个只有 `AGENTS.md`、没有 `CLAUDE.md` 的目录里用同样参数实测，执行者不读文件就答出了 `AGENTS.md` 里写的步骤）。表为空、模型选「都不合适」或出错、选中的路径不存在时，在默认目录 `work/<任务号>/` 里做；路径不存在另记 `task.workdir_missing`。选择在任务入库时异步进行，不拖慢 `handle_request` 的回答；执行者启动前等它选完。
+
+用户可以用嘴纠正目录：「这个应该去电脑维护那个目录做」「以后这类事去公司那个目录」由 System One 判为简单，快答模型调 `remember` 记成「<哪类事>去<目录>做」；同一类事已有偏好时调 `correct` 改那条。下次选目录时，模型照记忆里的偏好选。新增目录只能改配置。
+
+**产物。** 不管在哪个目录做，每个任务都有自己的产物目录 `work/<任务号>/`，`stream.jsonl` 也写在这里。在用户目录里做时，提示词要求执行者不在当前目录留临时文件：临时文件和交给用户的产物放产物目录，只有当前目录的规则要求写在那里的内容（例如它规定的记录文件）才写在当前目录。
+
+**无人值守的边界。** 执行者权限全开，用户目录里有会对外发消息、发布、改线上数据的 skill。提示词要求：对外发送（发消息、发邮件、投递、发布、推送）、删除、修改线上数据这类做了撤不回的事，除非用户原话明确要求，否则不做；把要发的内容准备好放进产物目录，在结果里说清下一步要用户做什么。
 
 ## 对话磁带
 
@@ -181,7 +189,8 @@ uv run xiaodou-memory tests               # 已标成测试的会话
 | `assistant.audio_start` / `audio_done` / `canceled` / `text` | Seeduplex | 小豆出声时刻、回复文本。每轮时延 = `user.text` 到下一个 `assistant.audio_start` |
 | `tool.call` / `tool.result` | Seeduplex | 工具名、参数、耗时、结果 |
 | `route` / `quick` | 前台 | System One 判定结果、置信度、耗时；快答耗时 |
-| `task.submitted` / `started` / `finished` | 前台、调度器 | 任务时长、执行轮数、费用（美元）、链接或错误 |
+| `task.submitted` / `started` / `finished` | 前台、调度器 | 任务时长、执行轮数、费用（美元）、链接或错误；`started` 带执行者的工作目录 `cwd` |
+| `task.workdir` / `task.workdir_missing` | 调度器 | 选目录：任务号、选中的目录（`null` 是默认目录）、候选数、耗时、理由、回退原因（`none_fit` / `missing` / `error`）；选中的路径不存在 |
 | `announce` | Seeduplex | 播报内容、是否完整播完 |
 | `push.request` | 前台 | 任务做完时没有会话，请待机的设备开会话（`session.start` 的触发方式是 `push`） |
 | `task.list` | 前台 | `list_tasks` 的关键词和返回的任务号 |

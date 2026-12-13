@@ -9,6 +9,7 @@ from pathlib import Path
 
 from ..telemetry import emit
 from .store import Task, TaskStore
+from .workdirs import Picker
 
 log = logging.getLogger(__name__)
 
@@ -20,7 +21,8 @@ PROMPT = """你是家用语音助手「小豆」的后台执行者。用户用�
 {context}
 要求：
 - 需要上网时自己搜索和阅读网页；需要保存到 Google Doc 时用 Google Docs / Google Drive 工具新建文档。
-- 当前工作目录是本任务专用目录，临时文件放这里。
+{place}
+- 没人在旁边看着你做。对外发送（发消息、发邮件、投递、发布、推送）、删除、修改线上数据这类做了撤不回的事，除非用户原话明确要求，否则不做：把要发的内容准备好放进产物目录，在结果里说清下一步要用户做什么。
 - 完成后，最后一条消息只写给用户听的结果摘要：中文、口语化、不超过 80 字。
 - 如果产出了文档或网页链接，摘要后另起一行写：LINK: <链接>
 """
@@ -30,9 +32,15 @@ STREAM_LINE_LIMIT = 64 * 1024 * 1024  # stream-json lines carry whole tool resul
 LINK_RE = re.compile(r"^LINK:\s*(\S+)\s*$", re.M)
 
 
-def prompt(request: str, context: str = "") -> str:
+DEFAULT_PLACE = "- 当前工作目录是本任务专用目录，临时文件和产物都放这里。"
+USER_PLACE = """- 当前工作目录 {cwd} 是用户自己的目录，放着这类事的规则和工具。按这个目录的规则做事，规则里提到的 skill、脚本和步骤都可以用。
+- 不要在当前目录留临时文件。临时文件和要交给用户的产物放 {outdir}；只有当前目录的规则要求写在这里的内容（例如它规定的记录文件），才写在这里。"""
+
+
+def prompt(request: str, context: str = "", cwd: Path | None = None, outdir: Path | None = None) -> str:
     extra = f"\n最近的对话和记录（帮你理解原话里的指代，不是新任务）：\n{context}\n" if context else ""
-    return PROMPT.format(request=request, context=extra)
+    place = USER_PLACE.format(cwd=cwd, outdir=outdir) if cwd and outdir and cwd != outdir else DEFAULT_PLACE
+    return PROMPT.format(request=request, context=extra, place=place)
 
 
 def parse_result(text: str) -> tuple[str, str | None]:
@@ -44,7 +52,8 @@ def parse_result(text: str) -> tuple[str, str | None]:
 
 class Runner:
     def __init__(self, store: TaskStore, workdir: Path, on_finished: Callable[[Task], Awaitable[None]],
-                 command: list[str] | None = None, max_parallel: int = 1, timeout_s: float = 3600) -> None:
+                 command: list[str] | None = None, max_parallel: int = 1, timeout_s: float = 3600,
+                 picker: Picker | None = None) -> None:
         self.store = store
         self.workdir = workdir
         self.on_finished = on_finished
@@ -54,13 +63,41 @@ class Runner:
         self.wake = asyncio.Event()
         self.running: set[asyncio.Task] = set()
         self.contexts: dict[int, str] = {}  # task id -> recent conversation from the tape, for the prompt
+        self.picker = picker  # None: every task runs in its own directory under workdir
+        self.picks: dict[int, asyncio.Task] = {}  # task id -> its workdir pick, started on submit
 
     def submit(self, request: str, session_id: str | None = None, context: str = "") -> Task:
         task = self.store.add(request, session_id)
         if context:
             self.contexts[task.id] = context
+        if self.picker:
+            try:
+                self.picks[task.id] = asyncio.get_running_loop().create_task(self._pick(task))
+            except RuntimeError:
+                pass  # no loop yet: the run picks before it starts
         self.wake.set()
         return task
+
+    async def _pick(self, task: Task) -> None:
+        assert self.picker
+        p = await self.picker.pick(task.request, task.id)
+        why = f"[{p.fallback}] {p.why}".strip() if p.fallback else p.why
+        self.store.set_workdir(task.id, str(p.path) if p.path else None, why)
+
+    async def _cwd(self, task: Task, outdir: Path) -> Path:
+        pending = self.picks.pop(task.id, None)
+        if pending:
+            await pending
+        elif self.picker and task.workdir is None and task.workdir_why is None:
+            await self._pick(task)
+        chosen = self.store.get(task.id).workdir
+        if not chosen:
+            return outdir
+        if not Path(chosen).is_dir():  # removed since the pick
+            emit("task.workdir_missing", task_id=task.id, path=chosen)
+            self.store.set_workdir(task.id, None, f"[missing] {chosen} 不存在")
+            return outdir
+        return Path(chosen)
 
     async def loop(self) -> None:
         while True:
@@ -79,11 +116,12 @@ class Runner:
     async def _run(self, task: Task) -> None:
         d = self.workdir / str(task.id)
         d.mkdir(parents=True, exist_ok=True)
-        log.info("task %d started: %s", task.id, task.request)
-        emit("task.started", task_id=task.id)
         result: dict = {}
         try:
-            result = await asyncio.wait_for(self._exec(task, d), self.timeout_s)
+            cwd = await self._cwd(task, d)
+            log.info("task %d started in %s: %s", task.id, cwd, task.request)
+            emit("task.started", task_id=task.id, cwd=str(cwd))
+            result = await asyncio.wait_for(self._exec(task, d, cwd), self.timeout_s)
             if result.get("is_error"):
                 self.store.fail(task.id, str(result.get("result") or result.get("subtype") or "执行出错")[:500])
             else:
@@ -106,9 +144,10 @@ class Runner:
         except Exception:
             log.exception("on_finished failed for task %d", task.id)
 
-    async def _exec(self, task: Task, d: Path) -> dict:
+    async def _exec(self, task: Task, d: Path, cwd: Path | None = None) -> dict:
+        cwd = cwd or d
         proc = await asyncio.create_subprocess_exec(
-            *self.command, prompt(task.request, self.contexts.pop(task.id, "")), cwd=d,
+            *self.command, prompt(task.request, self.contexts.pop(task.id, ""), cwd, d), cwd=cwd,
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
             limit=STREAM_LINE_LIMIT,
         )

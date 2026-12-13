@@ -38,6 +38,12 @@ tasks:
   timeout_min: 60          # 单个任务的时限
   claude_model: sonnet     # 执行者用的模型；留空用 Claude Code 默认
   push: true               # 任务做完时设备在待机，就让设备自己开会话播报
+  workdirs:                # 执行者的工作目录表。后台按任务原文和记忆里的偏好选一个，在那里启动执行者，加载那里的规则和 skill
+    - path: ~/work/company     # 占位示例，换成自己的目录
+      about: 公司工作：写日报和周报、查工单、公司文档
+    - path: ~/projects/my-mac
+      about: 这台电脑的事：排错、清理、导出聊天记录
+                           # 表为空、哪行都不合适、或选中的路径不存在时，在 <data_dir>/work/<任务号> 里做
 
 tape:                      # 一条只追加的对话磁带，存在 tasks.db 的 tape 表
   front_turns: 5           # 开会话时把最近几轮对话写进前台语音模型的提示词

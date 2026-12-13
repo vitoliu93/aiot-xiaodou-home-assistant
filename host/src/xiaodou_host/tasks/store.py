@@ -18,7 +18,9 @@ create table if not exists tasks (
   error text,
   announced integer not null default 0,
   acknowledged_at real,
-  session_id text
+  session_id text,
+  workdir text,          -- where the executor runs; null: the default task directory
+  workdir_why text       -- the picker's reason, or why it fell back
 )
 """
 
@@ -37,6 +39,8 @@ class Task:
     announced: int
     acknowledged_at: float | None = None
     session_id: str | None = None
+    workdir: str | None = None
+    workdir_why: str | None = None
 
 
 class TaskStore:
@@ -46,7 +50,8 @@ class TaskStore:
         self.db.row_factory = sqlite3.Row
         self.db.execute(SCHEMA)
         cols = {r[1] for r in self.db.execute("pragma table_info(tasks)")}
-        for col, kind in (("acknowledged_at", "real"), ("session_id", "text")):
+        for col, kind in (("acknowledged_at", "real"), ("session_id", "text"), ("workdir", "text"),
+                          ("workdir_why", "text")):
             if col not in cols:  # migrate old databases in place; rows are never dropped
                 self.db.execute(f"alter table tasks add column {col} {kind}")
         # tasks left running by a crash cannot be resumed
@@ -60,6 +65,9 @@ class TaskStore:
         cur = self.db.execute("insert into tasks (request, created_at, session_id) values (?, ?, ?)",
                               (request, time.time(), session_id))
         return self.get(cur.lastrowid)
+
+    def set_workdir(self, task_id: int, workdir: str | None, why: str) -> None:
+        self.db.execute("update tasks set workdir=?, workdir_why=? where id=?", (workdir, why, task_id))
 
     def get(self, task_id: int) -> Task | None:
         return self._one("select * from tasks where id=?", task_id)

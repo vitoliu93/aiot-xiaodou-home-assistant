@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目定位
 
-小豆是跑在用户电脑上的本机 Agent 后台，加一个只管麦克风和扬声器的 ESP32-S3 局域网语音设备。设备不连云、不存密钥；会话、工具和云端接入都在本机后台。小豆是前台：Seeduplex（豆包实时语音 3.0）负责听、说，把用户的请求经工具 `handle_request` 转交后台。后台用方舟 System One 判定难易：简单的由方舟 `deepseek-v4-1-flash-economy-261017`（`config/xiaodou.yaml` 的 `ark.model`，关深度思考 `reasoning_effort: none`）带工具当场答；复杂的写进任务库，由无界面 Claude Code（`claude -p`，权限全开）执行，完成后用语音播报。后台直连 Seeduplex WebSocket，不用 RTC。细节见 `docs/architecture.md`「前台与后台」。
+小豆是跑在用户电脑上的本机 Agent 后台，加一个只管麦克风和扬声器的 ESP32-S3 局域网语音设备。设备不连云、不存密钥；会话、工具和云端接入都在本机后台。小豆是前台：Seeduplex（豆包实时语音 3.0）负责听、说，把用户的请求经工具 `handle_request` 转交后台。后台用方舟 System One 判定难易：简单的由方舟 `deepseek-v4-1-flash-economy-261017`（`config/xiaodou.yaml` 的 `ark.model`，关深度思考 `reasoning_effort: none`）带工具当场答；复杂的写进任务库，由无界面 Claude Code（`claude -p`，权限全开）执行，完成后用语音播报。执行者在哪个目录启动，由方舟文本模型按 `tasks.workdirs` 表、记忆里的偏好和任务原文选（`tasks/workdirs.py`），都不合适时用 `work/<任务号>/`；产物一律放 `work/<任务号>/`。后台直连 Seeduplex WebSocket，不用 RTC。细节见 `docs/architecture.md`「前台与后台」。
 
 完整方案在 README 链接的 Google 文档。当前阶段是 POC，范围和验收标准见 `docs/poc.md`。POC 明确不做：降噪、波束成形、麦克风阵列、配置界面、密钥保险库、外壳、常开主机。不要顺手加这些。
 
