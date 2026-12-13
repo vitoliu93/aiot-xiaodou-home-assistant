@@ -73,6 +73,8 @@ class Tape:
             self.db.executescript(SCHEMA)
         self.memory = None  # memory.Memory: facts about the household
         self.front_chars = 600  # cap on the facts the front desk gets
+        self.glossary = None  # glossary.Glossary: how misheard names are really written
+        self.glossary_chars = 300  # cap on the glossary lines the front desk gets, apart from the facts
 
     def append(self, kind: str, text: str = "", session_id: str | None = None, **data: Any) -> int:
         cur = self.db.execute(
@@ -138,15 +140,29 @@ class Tape:
             stats.update(facts=len(facts), chars=chars, left_out=left_out, limit=self.front_chars)
         return facts
 
+    def terms(self, stats: dict | None = None) -> list[str]:
+        """Glossary lines for the front desk, within glossary_chars."""
+        if self.glossary is None:
+            return []
+        lines, chars, left_out = self.glossary.front(self.glossary_chars)
+        if stats is not None:
+            stats.update(terms=len(lines), chars=chars, left_out=left_out, limit=self.glossary_chars)
+        return lines
 
-def front_context(tape: Tape | None, turns: int, stats: dict | None = None) -> str:
-    """Text added to the front desk's instructions when a session opens. stats gets the facts' count and size."""
+
+def front_context(tape: Tape | None, turns: int, stats: dict | None = None, term_stats: dict | None = None) -> str:
+    """Text added to the front desk's instructions when a session opens.
+    stats gets the facts' count and size, term_stats the glossary's."""
     if tape is None:
         return ""
     parts = []
     facts = tape.user_facts(stats)
     if facts:
         parts.append("关于这家人（以前聊天时记下的，用来称呼和接话，不用主动念出来）：\n" + "\n".join(f"- {f}" for f in facts))
+    terms = tape.terms(term_stats)
+    if terms:
+        parts.append("这些名字和词的正确写法（用户纠正过；转述用户的话、调用 handle_request 时照这个写）：\n"
+                     + "\n".join(f"- {t}" for t in terms))
     lines = []
     for user, replies in tape.recent_turns(turns) if turns > 0 else []:
         first = user or replies[0]

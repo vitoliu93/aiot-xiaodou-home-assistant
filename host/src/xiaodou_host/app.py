@@ -3,6 +3,7 @@ import logging
 from pathlib import Path
 
 from .config import Config
+from .glossary import Glossary
 from .memory import Dreamer, Memory, ark_chat
 from .tape import Tape
 from .gateway.server import serve
@@ -35,6 +36,10 @@ def build_desk(config: Config) -> FrontDesk:
     memory = Memory(data / "tasks.db") if mem.get("enabled", True) else None
     tape.memory = memory
     tape.front_chars = int(mem.get("front_chars", 600))
+    gl = config.settings.get("glossary", {})
+    glossary = Glossary(data / "tasks.db") if gl.get("enabled", True) else None
+    tape.glossary = glossary
+    tape.glossary_chars = int(gl.get("front_chars", 300))
     desk: FrontDesk | None = None
 
     async def on_finished(task):
@@ -52,7 +57,7 @@ def build_desk(config: Config) -> FrontDesk:
                      ark.get("reasoning_effort", "none"), float(t.get("route_threshold", 0.7)),
                      push=bool(t.get("push", True)), tape=tape,
                      context_entries=int(tp.get("context_entries", 40)), context_chars=int(tp.get("context_chars", 4000)),
-                     keep_recent=int(tp.get("keep_recent", 10)), memory=memory)
+                     keep_recent=int(tp.get("keep_recent", 10)), memory=memory, glossary=glossary)
     log.info("task data in %s", data)
     return desk
 

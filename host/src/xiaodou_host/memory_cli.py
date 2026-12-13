@@ -11,6 +11,10 @@
   xiaodou-memory mark-test <session>...  keep test sessions out of the dream (id prefix is enough)
   xiaodou-memory mark-test --from "2026-12-12 17:39" --to "2026-12-12 18:05"
   xiaodou-memory tests                   sessions marked as tests
+  xiaodou-memory terms list [--all]      glossary: how misheard names are really written
+  xiaodou-memory terms add "<right>" --wrong "<misheard>" [--wrong ...] [--note "<what it is>"] [--only-when "<word>" ...]
+  xiaodou-memory terms revise <n> [--text ...] [--wrong ...] [--note ...] [--only-when ...]
+  xiaodou-memory terms retire <n> / restore <n> / history <n>
 """
 
 import argparse
@@ -22,6 +26,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .app import DEFAULT_DATA_DIR
+from .glossary import Glossary
 from .memory import Dreamer, Memory, ark_chat
 from .tape import Tape, stamp
 
@@ -96,6 +101,47 @@ async def dream(config, db: Path, dry_run: bool) -> int:
     return 0
 
 
+def show_term(t) -> str:
+    return (f"[{t.term}] {'生效' if t.status == 'active' else '停用'} {t.text}"
+            + (f"  错写：{'、'.join(t.wrong)}" if t.wrong else "")
+            + (f"  只在含「{'、'.join(t.only_when)}」时替换" if t.only_when else "")
+            + (f"  说明：{t.note}" if t.note else "") + f"  ({t.op} by {t.by})")
+
+
+def terms(args, config, db: Path) -> int:
+    g = Glossary(db)
+    try:
+        if args.tcmd == "list":
+            for t in (g.terms() if args.all else g.terms("active")):
+                print(show_term(t))
+            lines, chars, left = g.front(int((config.settings.get("glossary", {}) if config else {}).get("front_chars", 300)))
+            print(f"\n前台会带 {len(lines)} 条，{chars} 字" + (f"；{left} 条超出上限没带" if left else ""))
+            return 0
+        if args.tcmd == "add":
+            n = g.add(args.text, args.wrong or [], "cli", args.note, args.only_when)
+        elif args.tcmd == "revise":
+            n = g.revise(args.term, "cli", text=args.text, wrong=args.wrong, note=args.note, only_when=args.only_when).term
+        elif args.tcmd == "retire":
+            n = g.retire(args.term, "cli").term
+        elif args.tcmd == "restore":
+            n = g.restore(args.term, "cli").term
+        else:
+            for t in g.history(args.term):
+                print(f"{time.strftime('%m-%d %H:%M', time.localtime(t.ts))} v{t.version} " + show_term(t))
+            return 0
+    except ValueError as e:
+        print(f"没改：{e}", file=sys.stderr)
+        return 1
+    t = g.get(n)
+    print(show_term(t))
+    tape = Tape(db)
+    seen = {w: tape.db.execute("select count(*) from tape where kind = 'user' and text like ?", (f"%{w}%",)).fetchone()[0]
+            for w in t.wrong}
+    for w in g.warnings(t.wrong, seen):
+        print(f"提醒：{w}。替换会改到这些地方；可以用 --only-when 限定语境，或 retire 停用。")
+    return 0
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(prog="xiaodou-memory", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default="../config/xiaodou.yaml")
@@ -119,6 +165,22 @@ def main() -> None:
     s.add_argument("--to", dest="end")
     s.add_argument("--note", default="")
     sub.add_parser("tests")
+    s = sub.add_parser("terms")
+    tsub = s.add_subparsers(dest="tcmd", required=True)
+    tl = tsub.add_parser("list")
+    tl.add_argument("--all", action="store_true")
+    for name in ("add", "revise"):
+        t = tsub.add_parser(name)
+        if name == "add":
+            t.add_argument("text")
+        else:
+            t.add_argument("term", type=int)
+            t.add_argument("--text")
+        t.add_argument("--wrong", action="append")
+        t.add_argument("--note")
+        t.add_argument("--only-when", dest="only_when", action="append")
+    for name in ("retire", "restore", "history"):
+        tsub.add_parser(name).add_argument("term", type=int)
     args = ap.parse_args()
 
     config = load(args.config)
@@ -129,6 +191,8 @@ def main() -> None:
     from .telemetry import set_sink
     from .telemetry.store import TelemetryStore
     set_sink(TelemetryStore(db.parent / "telemetry.db"))
+    if args.cmd == "terms":
+        sys.exit(terms(args, config, db))
     memory = Memory(db)
     if args.cmd == "list":
         facts = memory.facts() if args.all else memory.facts("active")

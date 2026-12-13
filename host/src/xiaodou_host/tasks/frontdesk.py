@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 
+from ..glossary import Glossary
 from ..memory import Memory, day, sensitive
 from ..skills.registry import Skill
 from ..tape import Tape, back_messages, render, summary_source
@@ -52,7 +53,7 @@ class FrontDesk:
     def __init__(self, store: TaskStore, runner: Runner, ark_key: str, model: str,
                  reasoning_effort: str = "none", threshold: float = 0.7, push: bool = True,
                  tape: Tape | None = None, context_entries: int = 40, context_chars: int = 4000,
-                 keep_recent: int = 10, memory: Memory | None = None) -> None:
+                 keep_recent: int = 10, memory: Memory | None = None, glossary: Glossary | None = None) -> None:
         self.store = store
         self.runner = runner
         self.ark_key = ark_key
@@ -69,6 +70,7 @@ class FrontDesk:
         self.keep_recent = keep_recent  # a new anchor leaves this many newest entries outside its summary
         self._summarizing: asyncio.Task | None = None
         self.memory = memory  # facts about the household; handle_request gets them and can change them
+        self.glossary = glossary  # misheard spellings, fixed in code before anything else reads a request
 
     def _record(self, kind: str, text: str = "", **data: Any) -> None:
         if self.tape:
@@ -129,11 +131,25 @@ class FrontDesk:
         emit("tape.anchor", ok=True, id=aid, upto=fold[-1].id, entries=len(fold), chars=len(summary),
              ms=(time.monotonic() - t0) * 1000)
 
+    def _fix(self, text: str) -> str:
+        return self.glossary.apply(text).text if self.glossary and text else text
+
     async def handle_request(self, request: str) -> dict[str, Any]:
         t0 = time.monotonic()
         usage: dict = {}
         history, recent = self._context()
-        self._record("request", request)
+        heard = request
+        if self.glossary:
+            fix = self.glossary.apply(request)
+            request = fix.text
+            history = [{**m, "content": self._fix(m["content"])} for m in history]
+            recent = self._fix(recent)
+            if fix.replaced:
+                emit("glossary.applied", request=heard, fixed=request, replaced=fix.replaced)
+        if request != heard:
+            self._record("request", heard, fixed=request, replaced=fix.replaced)
+        else:
+            self._record("request", request)
         try:
             route, conf, usage = await router.classify(request, self.ark_key, self.threshold)
         except Exception as e:
@@ -252,10 +268,51 @@ class FrontDesk:
             return {"facts": [], "message": "还没记住关于这家人的事。"}
         return {"facts": facts}
 
+    def _seen(self, words: list[str]) -> dict[str, int]:
+        """How often each word appeared in the user's past words: a common one may be an ordinary word."""
+        if not self.tape:
+            return {}
+        return {w: self.tape.db.execute("select count(*) from tape where kind = 'user' and text like ?",
+                                        (f"%{w}%",)).fetchone()[0] for w in words}
+
+    async def spelling(self, right: str, wrong: list[str] | None = None, note: str = "") -> dict[str, Any]:
+        right, wrong = (right or "").strip(), [w for w in (wrong or []) if isinstance(w, str)]
+        if not right:
+            return {"ok": False, "message": "没听清正确的写法，请用户再说一遍。"}
+        if sensitive(right) or any(sensitive(w) for w in wrong):
+            return {"ok": False, "message": "这类内容不记。告诉用户不能帮他记这个。"}
+        try:
+            term, op = self.glossary.learn(right, wrong, "voice", note or None)
+        except ValueError as e:
+            return {"ok": False, "message": f"没记：{e}。告诉用户这个写法太短，会改错别的词，请说完整的词。"}
+        t = self.glossary.get(term)
+        warn = self.glossary.warnings(t.wrong, self._seen(t.wrong))
+        emit("glossary.voice", term=term, op=op, warnings=warn)
+        out: dict[str, Any] = {"ok": True, "right": t.text, "wrong": t.wrong,
+                               "message": "记住了正确写法，以后都按这个写。用一句话告诉用户。"}
+        if warn:
+            out["warning"] = "；".join(warn)
+            out["message"] += "再提醒用户：这个错写可能是常用词，改错了可以说「别再替换某某」。"
+        return out
+
     def memory_tools(self) -> dict[str, Skill] | None:
+        tools = {}
+        if self.glossary:
+            tools["spelling"] = Skill(
+                "spelling",
+                "用户纠正某个名字或词的写法时调用（「不是张山，是张珊」「珊是珊瑚的珊」「你把李雷听成李蕾了」）。"
+                "right 写正确的完整写法；wrong 写被听错或写错的写法，可以几个，从用户的话或最近的对话里找，找不到就留空。"
+                "只管写法，不管事实：用户说某件事不对（「不对，猫是三岁」）用 correct。",
+                {"type": "object", "properties": {
+                    "right": {"type": "string", "description": "正确写法，完整的词"},
+                    "wrong": {"type": "array", "items": {"type": "string"}, "description": "听错或写错的写法"},
+                    "note": {"type": "string", "description": "这是什么，如「同事的名字」，用户没说就留空"}},
+                 "required": ["right"]},
+                self.spelling,
+            )
         if not self.memory:
-            return None
-        return {
+            return tools or None
+        return tools | {
             "remember": Skill(
                 "remember",
                 "用户明确要你记住一件关于自己或家人的长期事实（「记住…」「以后…」「总是…」）时调用。"
@@ -280,7 +337,7 @@ class FrontDesk:
             "correct": Skill(
                 "correct",
                 "用户说之前记住的某条不对、要改（「不对，猫是三岁」「把不吃香菜改成不吃葱」）时调用。已记着「某类事去某目录做」、用户又说这类事（或「这个」）应该去另一个目录做时，也调用它改那条：id 填「关于这家人」里对应条目的编号，"
-                "text 写改正后的完整一句话。「关于这家人」里没有对应的条目时不要调用，也不要用 remember 新增，直接告诉用户之前没记过这件事。",
+                "text 写改正后的完整一句话。只是某个名字或词写错、听错时用 spelling，不用这个。「关于这家人」里没有对应的条目时不要调用，也不要用 remember 新增，直接告诉用户之前没记过这件事。",
                 {"type": "object", "properties": {"id": {"type": "integer", "description": "要改的记忆编号"},
                                                   "text": {"type": "string", "description": "改正后的事实，一句话"}},
                  "required": ["id", "text"]},
@@ -299,7 +356,7 @@ class FrontDesk:
             "handle_request": Skill(
                 "handle_request",
                 "用户提出任何问题或要求时调用（查天气、算数、查资料、整理文档、执行任务等），把用户原话完整传进来。"
-                "用户说「记住…」「忘掉…」或问「你记得我什么」时也必须调用，由后台去记或去忘，不要自己答应。"
+                "用户说「记住…」「忘掉…」、纠正某个名字的写法（「不是张山，是张珊」），或问「你记得我什么」时也必须调用，由后台去记或去忘，不要自己答应。"
                 "返回 type=answer 时把 answer 念给用户；type=data 时用一两句口语说出 data 里的要点；type=task 时告诉用户任务已记下，做完会通知。纯闲聊不要调用。",
                 {"type": "object", "properties": {"request": {"type": "string", "description": "用户原话，补全指代"}},
                  "required": ["request"]},

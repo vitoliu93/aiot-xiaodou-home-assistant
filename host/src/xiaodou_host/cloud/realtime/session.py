@@ -88,9 +88,12 @@ class RealtimeSession:
 
     def _session_body(self) -> dict[str, Any]:
         stats: dict[str, Any] = {}
-        context = front_context(self.tape, self.history_turns, stats)
+        term_stats: dict[str, Any] = {}
+        context = front_context(self.tape, self.history_turns, stats, term_stats)
         if self.tape is not None:
             self._emit("memory.front", **stats, instructions_chars=len(self.instructions) + len(context))
+        if term_stats:
+            self._emit("glossary.front", **term_stats)
         return {
             "model": MODEL,
             "instructions": f"{self.instructions}\n现在是 {today()}。{context}",

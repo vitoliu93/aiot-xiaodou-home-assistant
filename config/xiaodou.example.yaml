@@ -45,6 +45,10 @@ tasks:
       about: 这台电脑的事：排错、清理、导出聊天记录
                            # 表为空、哪行都不合适、或选中的路径不存在时，在 <data_dir>/work/<任务号> 里做
 
+glossary:                  # 术语表：用户纠正过的名字和词的写法，存在 tasks.db 的 glossary 表
+  enabled: true
+  front_chars: 300         # 开会话时写进前台提示词的术语总字数上限，和事实的上限分开
+
 tape:                      # 一条只追加的对话磁带，存在 tasks.db 的 tape 表
   front_turns: 5           # 开会话时把最近几轮对话写进前台语音模型的提示词
   context_entries: 40      # 后台（handle_request）每次带的记录条数上限
