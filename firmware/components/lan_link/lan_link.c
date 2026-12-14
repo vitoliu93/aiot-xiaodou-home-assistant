@@ -39,6 +39,11 @@ static esp_netif_t *s_sta;
 static lan_link_handlers_t s_handlers;
 static EventGroupHandle_t s_events;
 static esp_websocket_client_handle_t s_client;
+/* Senders hold it while they use s_client; link_once takes it to clear s_client before destroying the client. */
+static SemaphoreHandle_t s_client_lock;
+/* The client's own task. It holds the client's internal lock while it dispatches events, so sends from
+ * our event handler must not wait for s_client_lock; the client cannot be destroyed while that task runs. */
+static TaskHandle_t s_ws_task;
 static volatile int64_t s_last_rx_ms;
 static char s_device_id[24];
 static char s_text[TEXT_MAX];
@@ -78,14 +83,31 @@ bool lan_link_connected(void)
     return (xEventGroupGetBits(s_events) & LINK_UP) != 0;
 }
 
-static esp_err_t send_text(const char *text)
+static esp_err_t send_frame(bool binary, const char *data, int len)
 {
-    esp_websocket_client_handle_t client = s_client;
-    if (!client || !lan_link_connected()) {
+    if (!lan_link_connected()) {
         return ESP_ERR_INVALID_STATE;
     }
-    int n = esp_websocket_client_send_text(client, text, strlen(text), SEND_TIMEOUT);
-    return n < 0 ? ESP_FAIL : ESP_OK;
+    esp_err_t err = ESP_ERR_INVALID_STATE;
+    bool locked = xTaskGetCurrentTaskHandle() != s_ws_task;
+    if (locked) {
+        xSemaphoreTake(s_client_lock, portMAX_DELAY);
+    }
+    esp_websocket_client_handle_t client = s_client;
+    if (client) {
+        int n = binary ? esp_websocket_client_send_bin(client, data, len, SEND_TIMEOUT)
+                       : esp_websocket_client_send_text(client, data, len, SEND_TIMEOUT);
+        err = n < 0 ? ESP_FAIL : ESP_OK;
+    }
+    if (locked) {
+        xSemaphoreGive(s_client_lock);
+    }
+    return err;
+}
+
+static esp_err_t send_text(const char *text)
+{
+    return send_frame(false, text, strlen(text));
 }
 
 static esp_err_t send_type(const char *type)
@@ -147,12 +169,7 @@ bool lan_link_rssi(int *dbm)
 
 esp_err_t lan_link_send_audio(const int16_t *pcm, size_t bytes)
 {
-    esp_websocket_client_handle_t client = s_client;
-    if (!client || !lan_link_connected()) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    int n = esp_websocket_client_send_bin(client, (const char *)pcm, (int)bytes, SEND_TIMEOUT);
-    return n < 0 ? ESP_FAIL : ESP_OK;
+    return send_frame(true, (const char *)pcm, (int)bytes);
 }
 
 static void send_hello(void)
@@ -234,6 +251,7 @@ static void handle_data(const esp_websocket_event_data_t *d)
 static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     const esp_websocket_event_data_t *d = data;
+    s_ws_task = xTaskGetCurrentTaskHandle();
     switch (id) {
     case WEBSOCKET_EVENT_CONNECTED:
         s_last_rx_ms = now_ms();
@@ -639,13 +657,16 @@ static bool link_once(const char *ip)
         .task_stack = 6144,
         .network_timeout_ms = 5000,
     };
-    s_client = esp_websocket_client_init(&cfg);
-    if (!s_client) {
+    esp_websocket_client_handle_t client = esp_websocket_client_init(&cfg);
+    if (!client) {
         return false;
     }
-    esp_websocket_register_events(s_client, WEBSOCKET_EVENT_ANY, ws_event, NULL);
+    esp_websocket_register_events(client, WEBSOCKET_EVENT_ANY, ws_event, NULL);
     xEventGroupClearBits(s_events, LINK_UP | LINK_DOWN);
-    esp_websocket_client_start(s_client);
+    xSemaphoreTake(s_client_lock, portMAX_DELAY);
+    s_client = client;
+    xSemaphoreGive(s_client_lock);
+    esp_websocket_client_start(client);
 
     EventBits_t bits = xEventGroupWaitBits(s_events, LINK_UP | LINK_DOWN, pdFALSE, pdFALSE, pdMS_TO_TICKS(10000));
     if (bits & LINK_UP) {
@@ -671,8 +692,9 @@ static bool link_once(const char *ip)
         xEventGroupClearBits(s_events, LINK_UP);
         if (s_handlers.on_disconnected) s_handlers.on_disconnected();
     }
-    esp_websocket_client_handle_t client = s_client;
-    s_client = NULL;
+    xSemaphoreTake(s_client_lock, portMAX_DELAY);
+    s_client = NULL; /* no sender is inside the client after this */
+    xSemaphoreGive(s_client_lock);
     esp_websocket_client_stop(client);
     esp_websocket_client_destroy(client);
     return (bits & LINK_UP) != 0;
@@ -700,6 +722,7 @@ esp_err_t lan_link_init(const lan_link_handlers_t *handlers)
 {
     s_handlers = *handlers;
     s_events = xEventGroupCreate();
+    s_client_lock = xSemaphoreCreateMutex();
 
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
