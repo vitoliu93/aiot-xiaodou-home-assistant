@@ -28,7 +28,7 @@ uv run xiaodou-memory list --all                       # 用户记忆；dream --
 uv run xiaodou-memory terms list --all                 # 术语表；terms add "<正确写法>" --wrong "<错写>" --note "<说明>"
 ```
 
-固件（需要 ESP-IDF v5.x，在 `firmware/` 下）：`idf.py set-target esp32s3 && idf.py build`。
+固件（需要 ESP-IDF v5.x，在 `firmware/` 下）：`idf.py set-target esp32s3 && idf.py build`。换 Wi-Fi 不用重编：插 USB 后 `uv run --with pyserial firmware/tools/wifi.py add "<ssid>" "<password>"`（板子只支持 2.4 GHz）。
 
 本机配置：复制 `config/xiaodou.example.yaml` 为 `config/xiaodou.yaml`（已被忽略）。密钥不在项目里，统一放在 `~/.config/volcengine/credentials.yaml`（多项目共用，权限 600），由 `credentials_file` 引用。`config.py` 解析 `gateway`、`session`、`cloud` 三段，其余设置进 `Config.settings`，凭证进 `Config.credentials`。
 

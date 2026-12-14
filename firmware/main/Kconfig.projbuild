@@ -8,6 +8,16 @@ menu "Xiaodou"
         string "Wi-Fi password"
         default ""
 
+    config XIAODOU_WIFI_SSID_2
+        string "Second Wi-Fi SSID"
+        default ""
+        help
+            Optional. The device joins whichever known network is in range.
+
+    config XIAODOU_WIFI_PASSWORD_2
+        string "Second Wi-Fi password"
+        default ""
+
     config XIAODOU_HOST
         string "Host name or IPv4 address of the host service"
         default "xiaodou-host.local"

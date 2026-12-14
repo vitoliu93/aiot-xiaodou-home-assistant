@@ -18,7 +18,7 @@ void telemetry_send(void)
     if (!lan_link_connected()) {
         return;
     }
-    char msg[576];
+    char msg[704];
     size_t n = 0;
     n += snprintf(msg + n, sizeof(msg) - n, "{\"type\":\"telemetry\",\"uptime_s\":%lld",
                   (long long)(esp_timer_get_time() / 1000000));
@@ -38,10 +38,11 @@ void telemetry_send(void)
     n += snprintf(msg + n, sizeof(msg) - n,
                   ",\"wake_count\":%u,\"button_count\":%u,\"playback_underruns\":%u,"
                   "\"playback_overflows\":%u,\"playback_buffer_ms\":%u,"
-                  "\"uplink_dropped_frames\":%u,\"ws_reconnects\":%u}",
+                  "\"uplink_dropped_frames\":%u,\"ws_reconnects\":%u,\"offline_wakes\":%u,\"link_ms\":%lld}",
                   (unsigned)wake_count(), (unsigned)session_button_count(), (unsigned)pb.underruns,
                   (unsigned)pb.overflows, (unsigned)pb.buffer_ms, (unsigned)session_uplink_dropped(),
-                  (unsigned)lan_link_reconnects());
+                  (unsigned)lan_link_reconnects(), (unsigned)session_offline_wakes(),
+                  (long long)lan_link_first_link_ms());
     aec_levels_t lv;
     aec_take_levels(&lv);
     n -= 1;

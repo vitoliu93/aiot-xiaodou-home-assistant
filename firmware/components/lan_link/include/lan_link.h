@@ -32,6 +32,15 @@ esp_err_t lan_link_send_playback_flushed(void);
 /* Sends a prebuilt telemetry JSON text message. */
 esp_err_t lan_link_send_telemetry(const char *json);
 
+/* Milliseconds from boot to the first host connection. -1 until then. */
+int64_t lan_link_first_link_ms(void);
+
+/* Wi-Fi networks saved in NVS, besides the ones in sdkconfig. Adding an SSID again replaces its password. */
+esp_err_t lan_link_wifi_add(const char *ssid, const char *password);
+esp_err_t lan_link_wifi_remove(const char *ssid);
+/* Prints the known networks (no passwords) and the current one to the console. */
+void lan_link_wifi_print(void);
+
 /* Reconnects since boot: connections after the first one. */
 uint32_t lan_link_reconnects(void);
 

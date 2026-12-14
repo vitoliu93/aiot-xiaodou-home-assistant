@@ -47,6 +47,8 @@
 | `playback_buffer_ms` | int | 当前播放缓冲里的音频时长 |
 | `uplink_dropped_frames` | int | 上行帧因发送阻塞被丢弃的次数 |
 | `ws_reconnects` | int | WebSocket 重连次数 |
+| `offline_wakes` | int | 没连上后台时唤醒词或 BOOT 键触发的次数。每次设备播一声「我还没连上电脑，稍等一下。」 |
+| `link_ms` | int | 开机到第一次连上后台的毫秒数 |
 | `ref_peak` / `mic_peak` | int | 上次遥测以来回采通道 / 麦克风通道的峰值（AEC 之前，满幅 32767） |
 | `ref_rms` | int | 上次遥测以来喇叭播放期间回采通道的 RMS；没播放为 0 |
 | `ref_clipped` / `mic_clipped` | int | 回采通道 / 麦克风通道幅度 ≥ 32000 的采样数，说明削顶 |

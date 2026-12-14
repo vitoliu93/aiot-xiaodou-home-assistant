@@ -15,9 +15,11 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lwip/inet.h"
 #include "mdns.h"
+#include "nvs.h"
 #include "nvs_flash.h"
 #include "sdkconfig.h"
 
@@ -25,7 +27,7 @@
 #define LINK_UP BIT1
 #define LINK_DOWN BIT2
 
-#define RECONNECT_MS 2000
+#define RECONNECT_MS 1000
 #define PING_MS 5000
 #define DEAD_MS 15000
 #define SEND_TIMEOUT pdMS_TO_TICKS(1000)
@@ -42,6 +44,7 @@ static char s_device_id[24];
 static char s_text[TEXT_MAX];
 static atomic_uint s_reconnects;
 static bool s_connected_once;
+static volatile int64_t s_first_link_ms = -1;
 
 static const char *reset_reason_name(void)
 {
@@ -120,6 +123,11 @@ esp_err_t lan_link_send_playback_flushed(void)
 esp_err_t lan_link_send_telemetry(const char *json)
 {
     return send_text(json);
+}
+
+int64_t lan_link_first_link_ms(void)
+{
+    return s_first_link_ms;
 }
 
 uint32_t lan_link_reconnects(void)
@@ -251,33 +259,259 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
+/* Known networks: up to two from sdkconfig, then the ones added over the serial console (NVS). */
+typedef struct {
+    char ssid[33];
+    char password[65];
+} wifi_net_t;
+
+#define ADDED_MAX 8
+#define CONNECT_TRIES 3
+#define RESCAN_MS 5000
+
+static wifi_net_t s_builtin[2];
+static int s_builtin_n;
+static wifi_net_t s_added[ADDED_MAX];
+static int s_added_n;
+static SemaphoreHandle_t s_nets_lock;
+static esp_timer_handle_t s_rescan_timer;
+static int s_connect_fails;
+static bool s_listed_aps;
+static char s_ssid[33];
+
+static void load_added(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("wifi", NVS_READONLY, &h) != ESP_OK) {
+        return;
+    }
+    size_t len = sizeof(s_added);
+    if (nvs_get_blob(h, "nets", s_added, &len) == ESP_OK) {
+        s_added_n = len / sizeof(wifi_net_t);
+    }
+    nvs_close(h);
+}
+
+static esp_err_t save_added(void)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("wifi", NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = nvs_set_blob(h, "nets", s_added, s_added_n * sizeof(wifi_net_t));
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    return err;
+}
+
+static void add_builtin(const char *ssid, const char *password)
+{
+    if (ssid[0]) {
+        strlcpy(s_builtin[s_builtin_n].ssid, ssid, sizeof(s_builtin[0].ssid));
+        strlcpy(s_builtin[s_builtin_n].password, password, sizeof(s_builtin[0].password));
+        s_builtin_n++;
+    }
+}
+
+/* Looks up a known network by SSID. Added networks win over built-in ones with the same name. */
+static bool find_net(const char *ssid, wifi_net_t *out)
+{
+    bool found = false;
+    xSemaphoreTake(s_nets_lock, portMAX_DELAY);
+    for (int i = 0; i < s_added_n && !found; i++) {
+        if (!strcmp(s_added[i].ssid, ssid)) {
+            *out = s_added[i];
+            found = true;
+        }
+    }
+    for (int i = 0; i < s_builtin_n && !found; i++) {
+        if (!strcmp(s_builtin[i].ssid, ssid)) {
+            *out = s_builtin[i];
+            found = true;
+        }
+    }
+    xSemaphoreGive(s_nets_lock);
+    return found;
+}
+
+static void remember_ssid(void)
+{
+    char old[33] = "";
+    nvs_handle_t h;
+    if (nvs_open("wifi", NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    size_t len = sizeof(old);
+    if (nvs_get_str(h, "last", old, &len) != ESP_OK || strcmp(old, s_ssid)) {
+        nvs_set_str(h, "last", s_ssid);
+        nvs_commit(h);
+    }
+    nvs_close(h);
+}
+
+static void start_scan(void)
+{
+    if (esp_wifi_scan_start(NULL, false) != ESP_OK) {
+        esp_timer_start_once(s_rescan_timer, RESCAN_MS * 1000);
+    }
+}
+
+static void rescan_cb(void *arg)
+{
+    if (!(xEventGroupGetBits(s_events) & WIFI_UP)) {
+        start_scan();
+    }
+}
+
+/* ap: the access point picked from our own scan, or NULL to let the driver find the SSID. */
+static void connect_to(const wifi_net_t *net, const wifi_ap_record_t *ap)
+{
+    wifi_config_t cfg = {0};
+    strlcpy((char *)cfg.sta.ssid, net->ssid, sizeof(cfg.sta.ssid));
+    strlcpy((char *)cfg.sta.password, net->password, sizeof(cfg.sta.password));
+    if (ap) {
+        memcpy(cfg.sta.bssid, ap->bssid, sizeof(cfg.sta.bssid));
+        cfg.sta.bssid_set = true;
+        cfg.sta.channel = ap->primary;
+    }
+    strlcpy(s_ssid, net->ssid, sizeof(s_ssid));
+    s_connect_fails = 0;
+    ESP_LOGI(TAG, "joining Wi-Fi \"%s\"", net->ssid);
+    esp_wifi_set_config(WIFI_IF_STA, &cfg);
+    esp_wifi_connect();
+}
+
+/* Picks the known network with the strongest visible access point. */
+static void scan_done(void)
+{
+    uint16_t n = 20;
+    static wifi_ap_record_t aps[20];
+    if (esp_wifi_scan_get_ap_records(&n, aps) != ESP_OK) {
+        n = 0;
+    }
+    wifi_net_t net;
+    int best = -1;
+    for (int i = 0; i < n; i++) {
+        if (find_net((char *)aps[i].ssid, &net) && (best < 0 || aps[i].rssi > aps[best].rssi)) {
+            best = i;
+        }
+    }
+    if (best >= 0) {
+        find_net((char *)aps[best].ssid, &net);
+        connect_to(&net, &aps[best]);
+        return;
+    }
+    if (!s_listed_aps) {
+        s_listed_aps = true;
+        ESP_LOGW(TAG, "no known Wi-Fi in range. Add one: wifi add <ssid> <password>");
+        for (int i = 0; i < n; i++) {
+            ESP_LOGW(TAG, "visible AP \"%s\" ch %d rssi %d", (char *)aps[i].ssid, aps[i].primary, aps[i].rssi);
+        }
+    }
+    esp_timer_start_once(s_rescan_timer, RESCAN_MS * 1000);
+}
+
 static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        esp_wifi_connect();
+        /* Try the network that worked last time first; scan only when it is not around. */
+        wifi_net_t net;
+        char last[33] = "";
+        nvs_handle_t h;
+        if (nvs_open("wifi", NVS_READONLY, &h) == ESP_OK) {
+            size_t len = sizeof(last);
+            nvs_get_str(h, "last", last, &len);
+            nvs_close(h);
+        }
+        if (last[0] && find_net(last, &net)) {
+            connect_to(&net, NULL);
+            s_connect_fails = CONNECT_TRIES - 1; /* one miss and we scan */
+        } else {
+            start_scan();
+        }
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         wifi_event_sta_disconnected_t *ev = data;
         ESP_LOGW(TAG, "Wi-Fi disconnected, reason %d", ev->reason);
         xEventGroupClearBits(s_events, WIFI_UP);
-        static bool scanned;
-        if (ev->reason == WIFI_REASON_NO_AP_FOUND && !scanned) {
-            scanned = true;
-            esp_wifi_scan_start(NULL, false);
-        } else {
+        if (ev->reason != WIFI_REASON_NO_AP_FOUND && ++s_connect_fails < CONNECT_TRIES) {
             esp_wifi_connect();
+        } else {
+            start_scan();
         }
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
-        uint16_t n = 20;
-        static wifi_ap_record_t aps[20];
-        esp_wifi_scan_get_ap_records(&n, aps);
-        for (int i = 0; i < n; i++) {
-            ESP_LOGW(TAG, "visible AP \"%s\" ch %d rssi %d", (char *)aps[i].ssid, aps[i].primary, aps[i].rssi);
-        }
-        esp_wifi_connect();
+        scan_done();
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *ev = data;
-        ESP_LOGI(TAG, "Wi-Fi up, IP " IPSTR, IP2STR(&ev->ip_info.ip));
+        ESP_LOGI(TAG, "Wi-Fi \"%s\" up, IP " IPSTR, s_ssid, IP2STR(&ev->ip_info.ip));
+        s_connect_fails = 0;
+        s_listed_aps = false;
         xEventGroupSetBits(s_events, WIFI_UP);
+        remember_ssid();
+    }
+}
+
+esp_err_t lan_link_wifi_add(const char *ssid, const char *password)
+{
+    if (!ssid[0] || strlen(ssid) > 32 || strlen(password) > 64) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTake(s_nets_lock, portMAX_DELAY);
+    int i = 0;
+    while (i < s_added_n && strcmp(s_added[i].ssid, ssid)) {
+        i++;
+    }
+    esp_err_t err = ESP_OK;
+    if (i == ADDED_MAX) {
+        err = ESP_ERR_NO_MEM;
+    } else {
+        strlcpy(s_added[i].ssid, ssid, sizeof(s_added[i].ssid));
+        strlcpy(s_added[i].password, password, sizeof(s_added[i].password));
+        if (i == s_added_n) {
+            s_added_n++;
+        }
+        err = save_added();
+    }
+    xSemaphoreGive(s_nets_lock);
+    if (err == ESP_OK && !(xEventGroupGetBits(s_events) & WIFI_UP)) {
+        esp_wifi_disconnect();
+        start_scan();
+    }
+    return err;
+}
+
+esp_err_t lan_link_wifi_remove(const char *ssid)
+{
+    xSemaphoreTake(s_nets_lock, portMAX_DELAY);
+    esp_err_t err = ESP_ERR_NOT_FOUND;
+    for (int i = 0; i < s_added_n; i++) {
+        if (!strcmp(s_added[i].ssid, ssid)) {
+            memmove(&s_added[i], &s_added[i + 1], (s_added_n - i - 1) * sizeof(wifi_net_t));
+            s_added_n--;
+            err = save_added();
+            break;
+        }
+    }
+    xSemaphoreGive(s_nets_lock);
+    return err;
+}
+
+void lan_link_wifi_print(void)
+{
+    xSemaphoreTake(s_nets_lock, portMAX_DELAY);
+    for (int i = 0; i < s_builtin_n; i++) {
+        printf("wifi: \"%s\" (sdkconfig)\n", s_builtin[i].ssid);
+    }
+    for (int i = 0; i < s_added_n; i++) {
+        printf("wifi: \"%s\" (added)\n", s_added[i].ssid);
+    }
+    xSemaphoreGive(s_nets_lock);
+    if (xEventGroupGetBits(s_events) & WIFI_UP) {
+        printf("wifi: connected to \"%s\"\n", s_ssid);
+    } else {
+        printf("wifi: not connected\n");
     }
 }
 
@@ -291,14 +525,17 @@ static esp_err_t wifi_start(void)
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, NULL));
 
-    wifi_config_t cfg = {0};
-    strlcpy((char *)cfg.sta.ssid, CONFIG_XIAODOU_WIFI_SSID, sizeof(cfg.sta.ssid));
-    strlcpy((char *)cfg.sta.password, CONFIG_XIAODOU_WIFI_PASSWORD, sizeof(cfg.sta.password));
-    if (cfg.sta.ssid[0] == 0) {
-        ESP_LOGE(TAG, "Wi-Fi SSID is empty. Set it in menuconfig: Xiaodou");
+    s_nets_lock = xSemaphoreCreateMutex();
+    add_builtin(CONFIG_XIAODOU_WIFI_SSID, CONFIG_XIAODOU_WIFI_PASSWORD);
+    add_builtin(CONFIG_XIAODOU_WIFI_SSID_2, CONFIG_XIAODOU_WIFI_PASSWORD_2);
+    load_added();
+    if (s_builtin_n + s_added_n == 0) {
+        ESP_LOGE(TAG, "no Wi-Fi configured. Set it in menuconfig (Xiaodou) or run: wifi add <ssid> <password>");
     }
+    const esp_timer_create_args_t timer = {.callback = rescan_cb, .name = "wifi_rescan"};
+    ESP_ERROR_CHECK(esp_timer_create(&timer, &s_rescan_timer));
+
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &cfg));
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
     return esp_wifi_start();
 }
@@ -344,7 +581,54 @@ static bool resolve_host(char *ip, size_t ip_len)
     return true;
 }
 
-static void link_once(const char *ip)
+static bool host_is_literal(void)
+{
+    struct in_addr literal;
+    return inet_aton(CONFIG_XIAODOU_HOST, &literal) != 0;
+}
+
+/* The host address that last worked, if it is on our subnet. Saves the mDNS lookup. */
+static bool cached_host(char *ip, size_t ip_len)
+{
+    if (host_is_literal()) {
+        return false;
+    }
+    nvs_handle_t h;
+    if (nvs_open("link", NVS_READONLY, &h) != ESP_OK) {
+        return false;
+    }
+    size_t len = ip_len;
+    esp_err_t err = nvs_get_str(h, "host_ip", ip, &len);
+    nvs_close(h);
+    struct in_addr a;
+    if (err != ESP_OK || !inet_aton(ip, &a)) {
+        return false;
+    }
+    esp_netif_ip_info_t me = {0};
+    esp_netif_get_ip_info(s_sta, &me);
+    return (a.s_addr & me.netmask.addr) == (me.ip.addr & me.netmask.addr);
+}
+
+static void remember_host(const char *ip)
+{
+    if (host_is_literal()) {
+        return;
+    }
+    char old[16] = "";
+    nvs_handle_t h;
+    if (nvs_open("link", NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    size_t len = sizeof(old);
+    if (nvs_get_str(h, "host_ip", old, &len) != ESP_OK || strcmp(old, ip)) {
+        nvs_set_str(h, "host_ip", ip);
+        nvs_commit(h);
+    }
+    nvs_close(h);
+}
+
+/* Returns true when the link came up. */
+static bool link_once(const char *ip)
 {
     char uri[96];
     snprintf(uri, sizeof(uri), "ws://%s:%d/device", ip, CONFIG_XIAODOU_PORT);
@@ -357,7 +641,7 @@ static void link_once(const char *ip)
     };
     s_client = esp_websocket_client_init(&cfg);
     if (!s_client) {
-        return;
+        return false;
     }
     esp_websocket_register_events(s_client, WEBSOCKET_EVENT_ANY, ws_event, NULL);
     xEventGroupClearBits(s_events, LINK_UP | LINK_DOWN);
@@ -365,7 +649,11 @@ static void link_once(const char *ip)
 
     EventBits_t bits = xEventGroupWaitBits(s_events, LINK_UP | LINK_DOWN, pdFALSE, pdFALSE, pdMS_TO_TICKS(10000));
     if (bits & LINK_UP) {
-        ESP_LOGI(TAG, "connected to %s", uri);
+        if (s_first_link_ms < 0) {
+            s_first_link_ms = now_ms();
+        }
+        ESP_LOGI(TAG, "connected to %s (%lld ms after boot)", uri, (long long)now_ms());
+        remember_host(ip);
         if (s_handlers.on_connected) s_handlers.on_connected();
         int64_t last_ping = now_ms();
         while (!(xEventGroupGetBits(s_events) & LINK_DOWN)) {
@@ -387,17 +675,22 @@ static void link_once(const char *ip)
     s_client = NULL;
     esp_websocket_client_stop(client);
     esp_websocket_client_destroy(client);
+    return (bits & LINK_UP) != 0;
 }
 
 static void link_task(void *arg)
 {
     for (;;) {
         xEventGroupWaitBits(s_events, WIFI_UP, pdFALSE, pdTRUE, portMAX_DELAY);
-        char ip[16];
-        if (resolve_host(ip, sizeof(ip))) {
-            link_once(ip);
-        } else {
-            ESP_LOGW(TAG, "cannot resolve %s", CONFIG_XIAODOU_HOST);
+        char cached[16] = "";
+        bool up = cached_host(cached, sizeof(cached)) && link_once(cached);
+        if (!up) {
+            char ip[16];
+            if (!resolve_host(ip, sizeof(ip))) {
+                ESP_LOGW(TAG, "cannot resolve %s", CONFIG_XIAODOU_HOST);
+            } else if (strcmp(ip, cached)) {
+                link_once(ip);
+            }
         }
         vTaskDelay(pdMS_TO_TICKS(RECONNECT_MS));
     }

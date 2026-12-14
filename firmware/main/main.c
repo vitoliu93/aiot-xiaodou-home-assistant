@@ -1,6 +1,7 @@
 #include "esp_log.h"
 #include "aec.h"
 #include "audio_io.h"
+#include "console.h"
 #include "display.h"
 #include "lan_link.h"
 #include "playback.h"
@@ -23,4 +24,5 @@ void app_main(void)
     ESP_ERROR_CHECK(wake_init(session_on_wake_event));
     ESP_ERROR_CHECK(lan_link_init(session_link_handlers()));
     telemetry_init();
+    console_init();
 }
