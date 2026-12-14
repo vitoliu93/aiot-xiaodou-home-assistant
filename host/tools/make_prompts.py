@@ -1,9 +1,10 @@
 """Synthesize the short fixed prompts in 小豆's cloud voice (costs one tiny Seeduplex call each).
 
-  uv run python tools/make_prompts.py [--config ../config/xiaodou.yaml]
+  uv run python tools/make_prompts.py [--config ../config/xiaodou.yaml] [--only offline ...]
 
 Writes PCM int16 mono 16 kHz with silence trimmed:
   ../firmware/main/wake_ack.pcm               「诶？」 played by the device right after the wake word
+  ../firmware/main/offline.pcm                「我还没连上电脑，稍等一下。」 played by the device when woken without a host link
   src/xiaodou_host/assets/thinking.pcm        「我想一下」 played by the host while a tool call takes long
 """
 
@@ -19,6 +20,7 @@ from xiaodou_host.config import load_config
 HOST = Path(__file__).resolve().parent.parent
 PROMPTS = {
     HOST.parent / "firmware/main/wake_ack.pcm": "诶？",
+    HOST.parent / "firmware/main/offline.pcm": "我还没连上电脑，稍等一下。",
     HOST / "src/xiaodou_host/assets/thinking.pcm": "我想一下。",
 }
 SILENCE = 300  # peak below this counts as silence
@@ -62,8 +64,12 @@ def trim(pcm: bytes) -> bytes:
 async def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=str(HOST.parent / "config/xiaodou.yaml"))
-    config = load_config(Path(ap.parse_args().config))
+    ap.add_argument("--only", nargs="+", metavar="NAME", help="file names without .pcm, e.g. offline")
+    args = ap.parse_args()
+    config = load_config(Path(args.config))
     for path, text in PROMPTS.items():
+        if args.only and path.stem not in args.only:
+            continue
         pcm = trim(await synthesize(config, text))
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(pcm)

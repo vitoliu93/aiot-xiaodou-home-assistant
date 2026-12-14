@@ -125,6 +125,27 @@ async def test_runner_failure_and_timeout(store, tmp_path):
     assert done.status == "failed" and "没做完" in done.error
 
 
+async def test_runner_runs_tasks_in_parallel(store, tmp_path):
+    cmd = fake_claude(tmp_path, '''
+        import json, time
+        start = time.time()
+        time.sleep(1)
+        print(json.dumps({"type": "result", "is_error": False, "result": f"{start} {time.time()}"}))
+    ''')
+    finished = asyncio.Queue()
+
+    async def on_finished(task):
+        await finished.put(task)
+    runner = Runner(store, tmp_path / "work", on_finished, command=cmd, timeout_s=10)
+    loop = asyncio.create_task(runner.loop())
+    runner.submit("查小红书")
+    runner.submit("查 Reddit")
+    done = [await asyncio.wait_for(finished.get(), 15) for _ in range(2)]
+    loop.cancel()
+    (s1, e1), (s2, e2) = [map(float, t.summary.split()) for t in done]
+    assert s1 < e2 and s2 < e1  # the two runs overlapped
+
+
 class FakeDeviceSession:
     def __init__(self, ok=True):
         self.ok = ok

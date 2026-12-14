@@ -8,7 +8,7 @@ from .memory import Dreamer, Memory, ark_chat
 from .tape import Tape
 from .gateway.server import serve
 from .tasks.frontdesk import FrontDesk
-from .tasks.runner import DEFAULT_COMMAND, Runner
+from .tasks.runner import DEFAULT_COMMAND, DEFAULT_PARALLEL, Runner
 from .tasks.store import TaskStore
 from .tasks.workdirs import Picker, load_workdirs
 from .telemetry import set_sink
@@ -51,7 +51,7 @@ def build_desk(config: Config) -> FrontDesk:
     picker = Picker(workdirs, ark_chat(config.credentials["ark"]["api_key"], ark["model"],
                                        ark.get("reasoning_effort", "none")), memory) if workdirs else None
     runner = Runner(store, data / "work", on_finished, command=command,
-                    max_parallel=int(t.get("max_parallel", 1)), timeout_s=float(t.get("timeout_min", 60)) * 60,
+                    max_parallel=int(t.get("max_parallel", DEFAULT_PARALLEL)), timeout_s=float(t.get("timeout_min", 60)) * 60,
                     picker=picker)
     desk = FrontDesk(store, runner, config.credentials["ark"]["api_key"], ark["model"],
                      ark.get("reasoning_effort", "none"), float(t.get("route_threshold", 0.7)),

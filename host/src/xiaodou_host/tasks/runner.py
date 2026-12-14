@@ -1,4 +1,4 @@
-"""Run complex tasks with a headless Claude Code, one task at a time (configurable)."""
+"""Run complex tasks with headless Claude Code, several at once (tasks.max_parallel)."""
 
 import asyncio
 import json
@@ -13,6 +13,7 @@ from .workdirs import Picker
 
 log = logging.getLogger(__name__)
 
+DEFAULT_PARALLEL = 3
 DEFAULT_COMMAND = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions"]
 
 PROMPT = """你是家用语音助手「小豆」的后台执行者。用户用语音提出了下面的任务，请独立完成，不要向用户提问；信息不全时按最合理的理解去做，并在结果里说明你的假设。
@@ -52,7 +53,7 @@ def parse_result(text: str) -> tuple[str, str | None]:
 
 class Runner:
     def __init__(self, store: TaskStore, workdir: Path, on_finished: Callable[[Task], Awaitable[None]],
-                 command: list[str] | None = None, max_parallel: int = 1, timeout_s: float = 3600,
+                 command: list[str] | None = None, max_parallel: int = DEFAULT_PARALLEL, timeout_s: float = 3600,
                  picker: Picker | None = None) -> None:
         self.store = store
         self.workdir = workdir

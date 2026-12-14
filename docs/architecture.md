@@ -62,7 +62,7 @@ System One 只做判定，不生成文字，也不抽参数。参数抽取和工
 
 任务库是 SQLite，默认在 `~/.local/share/xiaodou/tasks.db`（`tasks.data_dir` 可改）。状态：排队中 → 进行中 → 已完成或失败。后台重启时，进行中的任务记为失败。
 
-调度器按 `tasks.max_parallel`（默认 1）取排队的任务，每个任务起一个执行者：
+调度器按 `tasks.max_parallel`（默认 3）取排队的任务，每个任务起一个执行者，多个任务同时做。同时做完的任务按完成顺序逐条播报（云端会话的播报锁保证不叠在一起）：
 
 ```
 claude -p --output-format stream-json --verbose --dangerously-skip-permissions <提示词>
